@@ -4,6 +4,8 @@ import { AutomationsView } from "./components/AutomationsView";
 import { YearlyProgress } from "./components/YearlyProgress";
 import { TimeBankView } from "./components/TimeBankView";
 import { InfoView } from "./components/InfoView";
+import { AppShieldView } from "./components/AppShieldView";
+import { GatekeeperModal } from "./components/GatekeeperModal";
 import {
   Home,
   Target,
@@ -66,7 +68,8 @@ import {
   BellRing,
   Volume2,
   VolumeX,
-  Smartphone
+  Smartphone,
+  Shield
 } from "lucide-react";
 import { motion, AnimatePresence, useScroll, useMotionValueEvent } from "motion/react";
 import { GoogleGenAI, Modality } from "@google/genai";
@@ -88,7 +91,8 @@ import {
   PieChart as RechartsPieChart,
   Pie,
 } from "recharts";
-import { HubProvider, useHub } from "./lib/HubContext";
+import { HubProvider, useHub, addTimeBankBalance } from "./lib/HubContext";
+import { AppBlockerBridge, getStoredBlockerEnabled, getStoredStrictness } from "./lib/appBlocker";
 import { pushNotification as sendNotification, scheduleBackgroundNotification, cancelBackgroundNotification } from './lib/notify';
 import { getAICoachInsight, getTrojanChatResponse, getDailyMotivation, getGoalBreakdown, getDeepAnalysis, getGoalFocusAdvice, getTaskFocusAdvice, getOverviewFocusAdvice } from "./lib/gemini";
 
@@ -154,12 +158,12 @@ const GlassCard = forwardRef<HTMLDivElement, {
   </div>
 ));
 
-const Tooltip = ({
-  children,
-  text,
-}: {
+const Tooltip: React.FC<{
   children: React.ReactNode;
   text: string;
+}> = ({
+  children,
+  text,
 }) => {
   const [show, setShow] = useState(false);
   return (
@@ -5150,6 +5154,8 @@ const AppContent = ({
 }: any) => {
   const {
     user,
+    isGuestMode,
+    enterGuestMode,
     signIn,
     signOut,
     focusTaskId,
@@ -5168,7 +5174,89 @@ const AppContent = ({
   const [isHeaderHidden, setIsHeaderHidden] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isMobileSetupOpen, setIsMobileSetupOpen] = useState(false);
+  const [gatekeeperTarget, setGatekeeperTarget] = useState<{ packageName: string; appName: string } | null>(null);
   const { scrollY } = useScroll();
+
+  useEffect(() => {
+    let removeGkListener: (() => void) | null = null;
+    let removeVaultListener: (() => void) | null = null;
+    let isSyncing = false;
+
+    const syncWithNativeBlocker = async () => {
+      if (isSyncing) return;
+      isSyncing = true;
+      try {
+        const bal = parseInt(localStorage.getItem('timeBankBalance') || '45', 10);
+        const endMs = Number(localStorage.getItem('timeBankEndTime')) || 0;
+        const topGoal = goals.find((g: any) => !g.completed)?.title || '';
+        const res = await AppBlockerBridge.syncVaultState({
+          balanceMinutes: bal,
+          globalUnlockUntilMs: endMs,
+          blockerEnabled: getStoredBlockerEnabled(),
+          topGoalTitle: topGoal,
+          strictness: getStoredStrictness()
+        });
+        if (Array.isArray(res.pendingDeductions) && res.pendingDeductions.length > 0) {
+          for (const d of res.pendingDeductions) {
+            if (d && d.minutes > 0) {
+              await addTimeBankBalance(-d.minutes, d.reason || 'Unlocked app from Shield');
+            }
+          }
+        }
+      } catch {} finally {
+        isSyncing = false;
+      }
+    };
+
+    const openGatekeeperSafe = (payload: { packageName: string; appName: string }) => {
+      setGatekeeperTarget((prev) =>
+        prev && prev.packageName === payload.packageName ? prev : payload
+      );
+    };
+
+    const checkPendingGatekeeper = async () => {
+      try {
+        const pending = await AppBlockerBridge.consumePendingGatekeeper();
+        if (pending && pending.packageName) {
+          openGatekeeperSafe(pending);
+        }
+      } catch {}
+    };
+
+    syncWithNativeBlocker();
+    checkPendingGatekeeper();
+
+    AppBlockerBridge.addGatekeeperListener((payload) => {
+      openGatekeeperSafe(payload);
+    }).then((unsub) => {
+      removeGkListener = unsub;
+    });
+
+    AppBlockerBridge.addVaultShieldListener(() => {
+      syncWithNativeBlocker();
+    }).then((unsub) => {
+      removeVaultListener = unsub;
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncWithNativeBlocker();
+        checkPendingGatekeeper();
+      }
+    };
+    const onTimeBankUpdated = () => {
+      syncWithNativeBlocker();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('timeBankUpdated', onTimeBankUpdated);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('timeBankUpdated', onTimeBankUpdated);
+      removeGkListener?.();
+      removeVaultListener?.();
+    };
+  }, [goals]);
 
   useEffect(() => {
     // Only run if user and goals/habits/tasks are loaded
@@ -5239,14 +5327,14 @@ const AppContent = ({
     }
   });
 
-  if (!user) {
+  if (!user && !isGuestMode) {
     return (
       <div
         className={`min-h-screen ${getMoodTheme(selectedMood)} flex items-center justify-center p-6 selection:bg-blue-500/30 selection:text-white relative overflow-hidden`}
       >
         <div className="mesh-bg" />
         <div className="noise" />
-        <div className="relative z-10 glass-card p-8 sm:p-10 max-w-md w-full text-center space-y-8 rounded-[40px] border border-white/10 bg-white/[0.02]">
+        <div className="relative z-10 glass-card p-8 sm:p-10 max-w-md w-full text-center space-y-6 rounded-[40px] border border-white/10 bg-white/[0.02]">
           <div className="w-20 h-20 bg-blue-600 rounded-3xl mx-auto flex items-center justify-center shadow-[0_0_50px_rgba(37,99,235,0.4)]">
             <Zap className="w-10 h-10 text-white" />
           </div>
@@ -5258,13 +5346,30 @@ const AppContent = ({
               Synchronize your life and achieve deep focus.
             </p>
           </div>
-          <button
-            onClick={signIn}
-            className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
-          >
-            Sign In to Continue
-          </button>
+          <div className="space-y-3">
+            <button
+              onClick={signIn}
+              className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
+            >
+              Sign In with Google
+            </button>
+            <button
+              onClick={enterGuestMode}
+              className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-cyan-300 font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
+            >
+              Continue Locally on Device
+            </button>
+            <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
+              Local Device Mode saves Goals, Vault Time &amp; App Shield rules offline on your Android phone without cloud sign-in.
+            </p>
+          </div>
         </div>
+        <GatekeeperModal
+          isOpen={!!gatekeeperTarget}
+          packageName={gatekeeperTarget?.packageName || ""}
+          appName={gatekeeperTarget?.appName || ""}
+          onClose={() => setGatekeeperTarget(null)}
+        />
       </div>
     );
   }
@@ -5341,6 +5446,15 @@ const AppContent = ({
                   active={activeView === "vault"}
                   onClick={() => {
                     setActiveView("vault");
+                    setIsSidebarOpen(false);
+                  }}
+                />
+                <SidebarItem
+                  icon={Shield}
+                  label="App Shield"
+                  active={activeView === "shield"}
+                  onClick={() => {
+                    setActiveView("shield");
                     setIsSidebarOpen(false);
                   }}
                 />
@@ -5553,6 +5667,12 @@ const AppContent = ({
             >
               {activeView === "home" && <HomeView setActiveView={setActiveView} />}
               {activeView === "vault" && <TimeBankView setActiveView={setActiveView} />}
+              {activeView === "shield" && (
+                <AppShieldView
+                  onOpenGatekeeper={(pkg, appName) => setGatekeeperTarget({ packageName: pkg, appName })}
+                  setActiveView={setActiveView}
+                />
+              )}
               {activeView === "goals" && <GoalsView />}
               {activeView === "tasks" && <TasksView />}
               {activeView === "automations" && <AutomationsView />}
@@ -5571,9 +5691,9 @@ const AppContent = ({
             {[
               { id: "home", icon: Home, label: "Home" },
               { id: "vault", icon: Wallet, label: "Vault" },
+              { id: "shield", icon: Shield, label: "Shield" },
               { id: "goals", icon: Target, label: "Goals" },
               { id: "tasks", icon: CheckSquare, label: "Tasks" },
-              { id: "automations", icon: Sparkles, label: "Auto" },
               { id: "habits", icon: Flame, label: "Habits" },
               { id: "info", icon: Info, label: "Info" }
             ].map(({ id, icon: Icon, label }) => {
@@ -5604,6 +5724,13 @@ const AppContent = ({
       )}
 
       {isZenMode && <ZenTimer onExit={() => setIsZenMode(false)} />}
+
+      <GatekeeperModal
+        isOpen={!!gatekeeperTarget}
+        packageName={gatekeeperTarget?.packageName || ""}
+        appName={gatekeeperTarget?.appName || ""}
+        onClose={() => setGatekeeperTarget(null)}
+      />
 
       {/* Mobile Notification Setup Modal */}
       <AnimatePresence>
