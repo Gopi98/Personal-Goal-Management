@@ -20,6 +20,9 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -57,7 +60,7 @@ public class BlockerMonitorService extends Service {
     private static final String ALERT_CHANNEL_ID = "drive_os_lock_alerts";
     private static final int NOTIFICATION_ID = 4201;
     private static final int ALERT_NOTIFICATION_ID = 4202;
-    private static final long POLL_INTERVAL_MS = 450L;
+    private static final long POLL_INTERVAL_MS = 250L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean isRunning = false;
@@ -312,6 +315,7 @@ public class BlockerMonitorService extends Service {
         lastShieldLaunchedPkg = pkg;
         lastShieldLaunchedMs = now;
         BlockerStore.incrementBlockedCount(this);
+        pauseBackgroundMedia();
 
         String appName = resolveAppName(pkg);
         boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
@@ -340,6 +344,31 @@ public class BlockerMonitorService extends Service {
         }
     }
 
+    private void pauseBackgroundMedia() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+                AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(focusChange -> {})
+                    .build();
+                am.requestAudioFocus(req);
+                handler.postDelayed(() -> {
+                    try {
+                        am.abandonAudioFocusRequest(req);
+                    } catch (Exception ignored) {}
+                }, 900L);
+            } else {
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+            }
+        } catch (Exception ignored) {}
+    }
+
     private boolean showWindowOverlay(String pkg, String appName, boolean isExpired) {
         if (windowManager == null) {
             windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
@@ -353,19 +382,16 @@ public class BlockerMonitorService extends Service {
             int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
-            int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+            int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
 
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 type,
                 flags,
-                PixelFormat.TRANSLUCENT
+                PixelFormat.OPAQUE
             );
             lp.gravity = Gravity.TOP | Gravity.START;
-            lp.dimAmount = 0.85f;
             lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 lp.layoutInDisplayCutoutMode =
@@ -552,7 +578,26 @@ public class BlockerMonitorService extends Service {
             card.addView(stats, stLp);
         }
 
-        if (vaultBalance >= 1) {
+        String strictness = BlockerStore.getStrictness(this);
+        boolean isStrict = "strict".equalsIgnoreCase(strictness);
+
+        Button driveBtn = makeOverlayButton("Open Drive OS (Redeem / Add Time)", "#0891B2", "#22D3EE", Color.WHITE);
+        driveBtn.setOnClickListener(v -> openDriveOsFromOverlay(pkg));
+        LinearLayout.LayoutParams driveLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(54)
+        );
+        driveLp.bottomMargin = dp(12);
+        root.addView(driveBtn, driveLp);
+
+        Button gkBtn = makeOverlayButton("Ask AI Gatekeeper", "#2563EB", "#60A5FA", Color.WHITE);
+        gkBtn.setOnClickListener(v -> openGatekeeperFromOverlay(pkg, appName));
+        LinearLayout.LayoutParams gkLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        );
+        gkLp.bottomMargin = dp(12);
+        root.addView(gkBtn, gkLp);
+
+        if (!isStrict && vaultBalance >= 1) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
@@ -561,37 +606,19 @@ public class BlockerMonitorService extends Service {
             rowLp.bottomMargin = dp(12);
             root.addView(row, rowLp);
 
-            Button btn1 = makeOverlayButton("Unlock 1m (Vault)", "#0891B2", "#22D3EE", Color.WHITE);
+            Button btn1 = makeOverlayButton("Quick 1m (Vault)", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
             btn1.setOnClickListener(v -> unlockFromOverlay(pkg, appName, 1));
-            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
             b1Lp.rightMargin = vaultBalance >= 5 ? dp(8) : 0;
             row.addView(btn1, b1Lp);
 
             if (vaultBalance >= 5) {
-                Button btn5 = makeOverlayButton("Unlock 5m", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
+                Button btn5 = makeOverlayButton("Quick 5m (Vault)", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
                 btn5.setOnClickListener(v -> unlockFromOverlay(pkg, appName, 5));
-                LinearLayout.LayoutParams b5Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+                LinearLayout.LayoutParams b5Lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
                 b5Lp.leftMargin = dp(8);
                 row.addView(btn5, b5Lp);
             }
-        }
-
-        Button gkBtn = makeOverlayButton("Ask AI Gatekeeper", "#2563EB", "#60A5FA", Color.WHITE);
-        gkBtn.setOnClickListener(v -> openGatekeeperFromOverlay(pkg, appName));
-        LinearLayout.LayoutParams gkLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(54)
-        );
-        gkLp.bottomMargin = dp(12);
-        root.addView(gkBtn, gkLp);
-
-        if (vaultBalance <= 0) {
-            Button earnBtn = makeOverlayButton("Earn Minutes in Drive OS", "#064E3B", "#10B981", Color.parseColor("#A7F3D0"));
-            earnBtn.setOnClickListener(v -> openDriveOsFromOverlay(pkg));
-            LinearLayout.LayoutParams earnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
-            );
-            earnLp.bottomMargin = dp(12);
-            root.addView(earnBtn, earnLp);
         }
 
         Button homeBtn = makeOverlayButton("Return to Focus (Close App)", "#111827", "#334155", Color.parseColor("#E2E8F0"));

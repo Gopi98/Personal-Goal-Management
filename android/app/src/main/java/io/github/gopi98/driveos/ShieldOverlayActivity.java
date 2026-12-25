@@ -228,35 +228,22 @@ public class ShieldOverlayActivity extends AppCompatActivity {
             card.addView(stats, stLp);
         }
 
-        // Quick Vault Unlock Row
-        if (vaultBalance >= 1) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            );
-            rowLp.bottomMargin = dp(12);
-            root.addView(row, rowLp);
+        String strictness = BlockerStore.getStrictness(this);
+        boolean isStrict = "strict".equalsIgnoreCase(strictness);
 
-            Button btn1 = makeButton(
-                "Unlock 1m (Vault)",
-                "#0891B2",
-                "#22D3EE",
-                Color.WHITE
-            );
-            btn1.setOnClickListener(v -> unlockWithVault(1));
-            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-            b1Lp.rightMargin = vaultBalance >= 5 ? dp(8) : 0;
-            row.addView(btn1, b1Lp);
-
-            if (vaultBalance >= 5) {
-                Button btn5 = makeButton("Unlock 5m", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
-                btn5.setOnClickListener(v -> unlockWithVault(5));
-                LinearLayout.LayoutParams b5Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-                b5Lp.leftMargin = dp(8);
-                row.addView(btn5, b5Lp);
-            }
-        }
+        // Primary CTA: Return to Drive OS to add/redeem time
+        Button driveBtn = makeButton(
+            "Open Drive OS (Redeem / Add Time)",
+            "#0891B2",
+            "#22D3EE",
+            Color.WHITE
+        );
+        driveBtn.setOnClickListener(v -> openDriveOsTasks());
+        LinearLayout.LayoutParams driveLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(54)
+        );
+        driveLp.bottomMargin = dp(12);
+        root.addView(driveBtn, driveLp);
 
         // Ask AI Gatekeeper Button (Threshold style)
         Button gkBtn = makeButton(
@@ -267,24 +254,39 @@ public class ShieldOverlayActivity extends AppCompatActivity {
         );
         gkBtn.setOnClickListener(v -> openGatekeeperInMainApp());
         LinearLayout.LayoutParams gkLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(54)
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         );
         gkLp.bottomMargin = dp(12);
         root.addView(gkBtn, gkLp);
 
-        if (vaultBalance <= 0) {
-            Button earnBtn = makeButton(
-                "Earn Minutes in Drive OS",
-                "#064E3B",
-                "#10B981",
-                Color.parseColor("#A7F3D0")
+        // Quick Vault Unlock Row (hidden in Strict mode so user must open Drive OS)
+        if (!isStrict && vaultBalance >= 1) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             );
-            earnBtn.setOnClickListener(v -> openDriveOsTasks());
-            LinearLayout.LayoutParams earnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
+            rowLp.bottomMargin = dp(12);
+            root.addView(row, rowLp);
+
+            Button btn1 = makeButton(
+                "Quick 1m (Vault)",
+                "#0F172A",
+                "#0891B2",
+                Color.parseColor("#67E8F9")
             );
-            earnLp.bottomMargin = dp(12);
-            root.addView(earnBtn, earnLp);
+            btn1.setOnClickListener(v -> unlockWithVault(1));
+            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            b1Lp.rightMargin = vaultBalance >= 5 ? dp(8) : 0;
+            row.addView(btn1, b1Lp);
+
+            if (vaultBalance >= 5) {
+                Button btn5 = makeButton("Quick 5m (Vault)", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
+                btn5.setOnClickListener(v -> unlockWithVault(5));
+                LinearLayout.LayoutParams b5Lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+                b5Lp.leftMargin = dp(8);
+                row.addView(btn5, b5Lp);
+            }
         }
 
         // Return to Focus / Home Button

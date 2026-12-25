@@ -523,8 +523,8 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
 
         <div className="grid grid-cols-3 gap-2">
           {([
-            { id: 'strict', label: 'Strict', desc: 'Blocks impulse opens' },
-            { id: 'balanced', label: 'Balanced', desc: 'Challenges weak reasons' },
+            { id: 'strict', label: 'Strict', desc: 'Must open Drive OS' },
+            { id: 'balanced', label: 'Balanced', desc: 'Quick Vault or AI' },
             { id: 'gentle', label: 'Gentle', desc: 'Mindful check-in' }
           ] as const).map((item) => (
             <button
