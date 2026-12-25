@@ -3,8 +3,9 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Goal, Task, Habit, Subtask, Reflection, FocusSession, Automation } from './types';
 import { db, auth } from './firebase';
 import { collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
-import { onAuthStateChanged, User, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider } from 'firebase/auth';
+import { onAuthStateChanged, User, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
 import { getReflectionInsight, smartTaskPrioritization } from './gemini';
+import { isAndroidNative } from './appBlocker';
 import confetti from 'canvas-confetti';
 
 enum OperationType {
@@ -185,9 +186,13 @@ export const addTimeBankBalance = async (amount: number, reason: string = "Syste
 interface HubContextType {
   user: User | null;
   isGuestMode: boolean;
+  authError: string | null;
+  clearAuthError: () => void;
   enterGuestMode: () => void;
   exitGuestMode: () => void;
   signIn: () => Promise<void>;
+  signInWithEmail: (email: string, password: string, createAccount?: boolean) => Promise<void>;
+  importBackupData: (raw: any) => Promise<string>;
   signOut: () => Promise<void>;
   
   goals: Goal[];
@@ -253,9 +258,19 @@ const readGuestList = <T,>(key: string): T[] => {
 
 export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const clearAuthError = () => setAuthError(null);
   const [isGuestMode, setIsGuestMode] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('drive_guest_mode') === 'true';
+      const storedGuest = localStorage.getItem('drive_guest_mode');
+      if (storedGuest !== null) {
+        return storedGuest === 'true';
+      }
+      if (isAndroidNative() && localStorage.getItem('drive_explicit_signout') !== 'true') {
+        localStorage.setItem('drive_guest_mode', 'true');
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -305,7 +320,11 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user, isGuestMode, goals, tasks, habits, reflections, focusSessions]);
 
   const enterGuestMode = () => {
-    try { localStorage.setItem('drive_guest_mode', 'true'); } catch {}
+    try {
+      localStorage.setItem('drive_guest_mode', 'true');
+      localStorage.removeItem('drive_explicit_signout');
+    } catch {}
+    setAuthError(null);
     setGoals(readGuestList<Goal>('drive_guest_goals'));
     setTasks(readGuestList<Task>('drive_guest_tasks'));
     setHabits(readGuestList<Habit>('drive_guest_habits'));
@@ -315,15 +334,29 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const exitGuestMode = () => {
-    try { localStorage.removeItem('drive_guest_mode'); } catch {}
+    try {
+      localStorage.setItem('drive_guest_mode', 'false');
+      localStorage.setItem('drive_explicit_signout', 'true');
+    } catch {}
     setIsGuestMode(false);
   };
 
   const signIn = async () => {
+    setAuthError(null);
+    if (isAndroidNative()) {
+      setAuthError(
+        'Google Sign-In is blocked by Google inside Android WebViews (403 disallowed_useragent). Use Email/Password below, Import a Backup JSON from the web app, or tap "Continue Locally on Device".'
+      );
+      return;
+    }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
       await signInWithPopup(auth, provider);
+      try {
+        localStorage.removeItem('drive_explicit_signout');
+        localStorage.setItem('drive_guest_mode', 'false');
+      } catch {}
     } catch (error: any) {
       const code = error?.code || '';
       if (
@@ -336,18 +369,158 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         } catch (redirErr: any) {
           console.error('Redirect sign-in error:', redirErr);
+          setAuthError(
+            `Google Sign-In could not open (${redirErr?.message || 'redirect failed'}). Use Email/Password or "Continue Locally on Device".`
+          );
+          return;
         }
       }
       console.error("Sign-in error:", error);
-      alert(`Google Sign-In unavailable in this WebView (${error.message}). You can use "Continue Locally on Device" instead.`);
+      setAuthError(
+        `Google Sign-In unavailable (${error?.message || code || 'unknown error'}). Use Email/Password or "Continue Locally on Device" instead.`
+      );
     }
   };
-  
+
+  const signInWithEmail = async (email: string, password: string, createAccount = false) => {
+    setAuthError(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setAuthError('Please enter both your email and password.');
+      return;
+    }
+    try {
+      if (createAccount) {
+        await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+      } else {
+        await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      }
+      try {
+        localStorage.removeItem('drive_explicit_signout');
+        localStorage.setItem('drive_guest_mode', 'false');
+      } catch {}
+      setIsGuestMode(false);
+    } catch (error: any) {
+      const code = error?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Email/Password sign-in is not enabled in Firebase Authentication yet. Tap "Continue Locally on Device" or import your web backup JSON.'
+        );
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setAuthError('Invalid email or password. Switch to "Create Account" if you have not registered with Email/Password yet.');
+      } else if (code === 'auth/email-already-in-use') {
+        setAuthError('This email already has an account. Switch to "Sign In" instead.');
+      } else if (code === 'auth/weak-password') {
+        setAuthError('Password must be at least 6 characters.');
+      } else {
+        setAuthError(error?.message || 'Email sign-in failed.');
+      }
+    }
+  };
+
+  const importBackupData = async (raw: any): Promise<string> => {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('Backup file must contain a JSON object.');
+    }
+    const hasKnownSection =
+      Array.isArray(raw.goals) ||
+      Array.isArray(raw.tasks) ||
+      Array.isArray(raw.habits) ||
+      Array.isArray(raw.automations) ||
+      Array.isArray(raw.reflections) ||
+      Array.isArray(raw.focusSessions) ||
+      typeof raw.timeBankBalance === 'number';
+    if (!hasKnownSection) {
+      throw new Error('Unrecognized backup format. Export a JSON backup using "Extract Data" first.');
+    }
+
+    const nextGoals: Goal[] = Array.isArray(raw.goals) ? raw.goals : [];
+    const nextTasks: Task[] = Array.isArray(raw.tasks) ? raw.tasks : [];
+    const nextHabits: Habit[] = Array.isArray(raw.habits) ? raw.habits : [];
+    const nextAutomations: Automation[] = Array.isArray(raw.automations) ? raw.automations : [];
+    const nextReflections: Reflection[] = Array.isArray(raw.reflections) ? raw.reflections : [];
+    const nextSessions: FocusSession[] = Array.isArray(raw.focusSessions) ? raw.focusSessions : [];
+
+    if (typeof raw.timeBankBalance === 'number' && Number.isFinite(raw.timeBankBalance)) {
+      try {
+        const val = String(Math.max(0, Math.round(raw.timeBankBalance)));
+        localStorage.setItem('timeBankBalance', val);
+        window.dispatchEvent(new StorageEvent('storage', { key: 'timeBankBalance', newValue: val }));
+      } catch {}
+    }
+    if (Array.isArray(raw.timeBankHistory)) {
+      try {
+        localStorage.setItem('timeBankHistory', JSON.stringify(raw.timeBankHistory));
+      } catch {}
+    }
+
+    if (user) {
+      const collections: Array<[string, any[]]> = [
+        ['goals', nextGoals],
+        ['tasks', nextTasks],
+        ['habits', nextHabits],
+        ['automations', nextAutomations],
+        ['reflections', nextReflections],
+        ['focusSessions', nextSessions],
+      ];
+      let batch = writeBatch(db);
+      let ops = 0;
+      for (const [colName, items] of collections) {
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const itemId = typeof item.id === 'string' && item.id.trim() ? item.id : crypto.randomUUID();
+          batch.set(
+            doc(db, `users/${user.uid}/${colName}`, itemId),
+            { ...item, id: itemId, ownerId: user.uid },
+            { merge: true }
+          );
+          ops += 1;
+          if (ops >= 400) {
+            await batch.commit();
+            batch = writeBatch(db);
+            ops = 0;
+          }
+        }
+      }
+      if (ops > 0) {
+        await batch.commit();
+      }
+    } else {
+      try {
+        if (Array.isArray(raw.goals)) localStorage.setItem('drive_guest_goals', JSON.stringify(nextGoals));
+        if (Array.isArray(raw.tasks)) localStorage.setItem('drive_guest_tasks', JSON.stringify(nextTasks));
+        if (Array.isArray(raw.habits)) localStorage.setItem('drive_guest_habits', JSON.stringify(nextHabits));
+        if (Array.isArray(raw.automations)) localStorage.setItem('drive_guest_automations', JSON.stringify(nextAutomations));
+        if (Array.isArray(raw.reflections)) localStorage.setItem('drive_guest_reflections', JSON.stringify(nextReflections));
+        if (Array.isArray(raw.focusSessions)) localStorage.setItem('drive_guest_sessions', JSON.stringify(nextSessions));
+        localStorage.setItem('drive_guest_mode', 'true');
+        localStorage.removeItem('drive_explicit_signout');
+      } catch {}
+      if (Array.isArray(raw.goals)) setGoals(nextGoals);
+      if (Array.isArray(raw.tasks)) setTasks(nextTasks);
+      if (Array.isArray(raw.habits)) setHabits(nextHabits);
+      if (Array.isArray(raw.automations)) setAutomations(nextAutomations);
+      if (Array.isArray(raw.reflections)) setReflections(nextReflections);
+      if (Array.isArray(raw.focusSessions)) setFocusSessions(nextSessions);
+      setIsGuestMode(true);
+    }
+
+    return `Restored ${nextGoals.length} goals, ${nextTasks.length} tasks, and ${nextHabits.length} habits.`;
+  };
+
   const signOutUser = async () => {
+    setAuthError(null);
     if (isGuestMode && !user) {
       exitGuestMode();
       return;
     }
+    try {
+      localStorage.setItem('drive_explicit_signout', 'true');
+    } catch {}
     await auth.signOut();
   };
 
@@ -1302,7 +1475,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <HubContext.Provider value={{ 
-      user, isGuestMode, enterGuestMode, exitGuestMode, signIn, signOut: signOutUser,
+      user, isGuestMode, authError, clearAuthError, enterGuestMode, exitGuestMode, signIn, signInWithEmail, importBackupData, signOut: signOutUser,
       goals, tasks, habits, selectedMood, setSelectedMood, reflections, addReflection,
       focusTaskId, setFocusTaskId, focusSessions, addFocusSession, smartPrioritizeTasks,
       automations, addAutomation, updateAutomation, deleteAutomation,

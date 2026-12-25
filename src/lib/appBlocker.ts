@@ -57,6 +57,7 @@ interface NativeAppBlockerPlugin {
   openAccessibilitySettings(): Promise<void>;
   openOverlaySettings(): Promise<void>;
   openUsageStatsSettings(): Promise<void>;
+  openAppInfoSettings(): Promise<void>;
   openBatteryOptimizationSettings(): Promise<void>;
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   getInstalledApps(): Promise<{ apps: InstalledApp[] }>;
@@ -194,6 +195,10 @@ export const AppBlockerBridge = {
 
   async openUsageStatsSettings(): Promise<void> {
     if (isAndroidNative()) await NativeAppBlocker.openUsageStatsSettings();
+  },
+
+  async openAppInfoSettings(): Promise<void> {
+    if (isAndroidNative()) await NativeAppBlocker.openAppInfoSettings();
   },
 
   async openBatteryOptimizationSettings(): Promise<void> {

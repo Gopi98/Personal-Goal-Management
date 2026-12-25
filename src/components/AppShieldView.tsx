@@ -444,6 +444,25 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
             </div>
           </div>
 
+          {!permissions.usageStatsEnabled && (
+            <div className="text-xs text-amber-200 bg-amber-950/40 border border-amber-500/30 rounded-2xl p-4 space-y-2.5">
+              <p className="font-bold text-amber-300">
+                If Android shows &ldquo;App was denied access / Restricted Settings&rdquo;:
+              </p>
+              <ol className="list-decimal list-inside space-y-1 text-[11px] text-amber-100/90 leading-relaxed">
+                <li>Tap <strong>Open App Info</strong> below.</li>
+                <li>Tap <strong>⋮ (top-right)</strong> → <strong>Allow restricted settings</strong> (confirm PIN/fingerprint).</li>
+                <li>Come back and tap <strong>Enable</strong> on <strong>App Usage Access</strong>.</li>
+              </ol>
+              <button
+                onClick={() => AppBlockerBridge.openAppInfoSettings()}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wider transition-colors"
+              >
+                Open App Info (Unlock Restricted Settings)
+              </button>
+            </div>
+          )}
+
           {(permissions.deviceManufacturer || '').toLowerCase().includes('oneplus') && (
             <div className="text-[11px] text-amber-200/90 bg-amber-950/30 border border-amber-500/20 rounded-xl px-3.5 py-2.5 leading-relaxed">
               <strong>OnePlus Tip:</strong> In Recents, tap <strong>⋮ → Lock</strong> on Drive OS and set <strong>App Info → Battery usage → Allow background activity</strong> so OxygenOS never stops your app blocker.

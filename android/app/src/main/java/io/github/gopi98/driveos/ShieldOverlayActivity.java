@@ -93,6 +93,13 @@ public class ShieldOverlayActivity extends AppCompatActivity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(dp(24), dp(48), dp(24), dp(36));
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            androidx.core.graphics.Insets bars = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars()
+            );
+            v.setPadding(dp(24), dp(24) + bars.top, dp(24), dp(24) + bars.bottom);
+            return insets;
+        });
         scroll.addView(root);
 
         // Top Shield Pill
