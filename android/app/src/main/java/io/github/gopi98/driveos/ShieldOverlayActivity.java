@@ -238,24 +238,23 @@ public class ShieldOverlayActivity extends AppCompatActivity {
             rowLp.bottomMargin = dp(12);
             root.addView(row, rowLp);
 
-            int primaryMins = vaultBalance >= 5 ? 5 : 1;
-            Button btnPrimary = makeButton(
-                "Unlock " + primaryMins + "m (Vault)",
+            Button btn1 = makeButton(
+                "Unlock 1m (Vault)",
                 "#0891B2",
                 "#22D3EE",
                 Color.WHITE
             );
-            btnPrimary.setOnClickListener(v -> unlockWithVault(primaryMins));
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-            pLp.rightMargin = vaultBalance >= 15 ? dp(8) : 0;
-            row.addView(btnPrimary, pLp);
+            btn1.setOnClickListener(v -> unlockWithVault(1));
+            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+            b1Lp.rightMargin = vaultBalance >= 5 ? dp(8) : 0;
+            row.addView(btn1, b1Lp);
 
-            if (vaultBalance >= 15) {
-                Button btn15 = makeButton("Unlock 15m", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
-                btn15.setOnClickListener(v -> unlockWithVault(15));
-                LinearLayout.LayoutParams b15Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-                b15Lp.leftMargin = dp(8);
-                row.addView(btn15, b15Lp);
+            if (vaultBalance >= 5) {
+                Button btn5 = makeButton("Unlock 5m", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
+                btn5.setOnClickListener(v -> unlockWithVault(5));
+                LinearLayout.LayoutParams b5Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+                b5Lp.leftMargin = dp(8);
+                row.addView(btn5, b5Lp);
             }
         }
 

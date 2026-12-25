@@ -152,6 +152,17 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
 
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
   const [notificationState, setNotificationState] = useState<string>('default');
+  const [shieldReadyInfo, setShieldReadyInfo] = useState<{
+    isNative: boolean;
+    usageStatsEnabled: boolean;
+    overlayEnabled: boolean;
+    lockedCount: number;
+  }>({
+    isNative: false,
+    usageStatsEnabled: true,
+    overlayEnabled: true,
+    lockedCount: 0,
+  });
 
   useEffect(() => {
     if (typeof Notification !== 'undefined') {
@@ -159,6 +170,32 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
     } else {
       setNotificationState('unsupported');
     }
+  }, []);
+
+  useEffect(() => {
+    const checkShieldReadiness = async () => {
+      const native = typeof window !== 'undefined' &&
+        Boolean((window as any).Capacitor?.isNativePlatform?.() && (window as any).Capacitor?.getPlatform?.() === 'android');
+      if (!native) return;
+      try {
+        const [perms, locked] = await Promise.all([
+          AppBlockerBridge.getPermissionStatus(),
+          AppBlockerBridge.getLockedApps(),
+        ]);
+        setShieldReadyInfo({
+          isNative: true,
+          usageStatsEnabled: perms.usageStatsEnabled,
+          overlayEnabled: perms.overlayEnabled,
+          lockedCount: locked.length,
+        });
+      } catch {}
+    };
+    checkShieldReadiness();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') checkShieldReadiness();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
   const requestNotificationPermission = async () => {
@@ -283,6 +320,16 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
     
     // Stop the wake lock sound
     stopTimeBankLock();
+
+    // Immediately inform native AppBlockerService that global unlock break has ended
+    const latestBal = parseInt(localStorage.getItem('timeBankBalance') || '45', 10);
+    AppBlockerBridge.syncVaultState({
+      balanceMinutes: latestBal,
+      globalUnlockUntilMs: 0,
+      blockerEnabled: getStoredBlockerEnabled(),
+      topGoalTitle: '',
+      strictness: getStoredStrictness()
+    }).catch(() => {});
     
     // Vibrate phone to alert in pocket
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -474,6 +521,65 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
             </p>
           </div>
         </motion.div>
+      )}
+
+      {shieldReadyInfo.isNative && activeTimer === null && (
+        <div
+          className={`w-full rounded-[24px] border p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+            !shieldReadyInfo.usageStatsEnabled || !shieldReadyInfo.overlayEnabled || shieldReadyInfo.lockedCount === 0
+              ? 'bg-amber-950/35 border-amber-500/35 text-amber-100'
+              : 'bg-emerald-950/25 border-emerald-500/25 text-emerald-100'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <Shield className={`w-5 h-5 shrink-0 mt-0.5 ${
+              !shieldReadyInfo.usageStatsEnabled || !shieldReadyInfo.overlayEnabled || shieldReadyInfo.lockedCount === 0
+                ? 'text-amber-400'
+                : 'text-emerald-400'
+            }`} />
+            <div className="text-xs leading-relaxed">
+              {!shieldReadyInfo.usageStatsEnabled || !shieldReadyInfo.overlayEnabled ? (
+                <>
+                  <p className="font-bold text-amber-300">App Locking Needs Setup First</p>
+                  <p className="text-amber-100/80 mt-0.5">
+                    Enable {!shieldReadyInfo.usageStatsEnabled ? 'App Usage Access' : ''}
+                    {!shieldReadyInfo.usageStatsEnabled && !shieldReadyInfo.overlayEnabled ? ' & ' : ''}
+                    {!shieldReadyInfo.overlayEnabled ? 'Display Over Other Apps' : ''} in App Shield so timers automatically block your apps when time runs out.
+                  </p>
+                </>
+              ) : shieldReadyInfo.lockedCount === 0 ? (
+                <>
+                  <p className="font-bold text-amber-300">No Apps Locked Yet</p>
+                  <p className="text-amber-100/80 mt-0.5">
+                    Select apps (e.g., Instagram, YouTube) in App Shield so they lock automatically when your Vault timer ends.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-bold text-emerald-300">
+                    App Shield Ready • Locking {shieldReadyInfo.lockedCount} App{shieldReadyInfo.lockedCount === 1 ? '' : 's'}
+                  </p>
+                  <p className="text-emerald-100/75 mt-0.5">
+                    Selected apps unlock during your timer and lock automatically the second your time runs out.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+          {setActiveView && (
+            <button
+              type="button"
+              onClick={() => setActiveView('shield')}
+              className="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition-colors"
+            >
+              {!shieldReadyInfo.usageStatsEnabled || !shieldReadyInfo.overlayEnabled
+                ? 'Fix Permissions'
+                : shieldReadyInfo.lockedCount === 0
+                  ? 'Pick Apps'
+                  : 'Manage Shield'}
+            </button>
+          )}
+        </div>
       )}
 
       {/* 2. Redemption Center */}

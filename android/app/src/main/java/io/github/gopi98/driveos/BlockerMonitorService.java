@@ -7,6 +7,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.app.usage.UsageEvents;
+import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -14,6 +15,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -21,9 +27,25 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -32,7 +54,9 @@ public class BlockerMonitorService extends Service {
     public static final String ACTION_START_OR_UPDATE = "io.github.gopi98.driveos.START_MONITOR";
     public static final String ACTION_LOCK_NOW = "io.github.gopi98.driveos.LOCK_NOW";
     private static final String CHANNEL_ID = "drive_os_unlock_timer";
+    private static final String ALERT_CHANNEL_ID = "drive_os_lock_alerts";
     private static final int NOTIFICATION_ID = 4201;
+    private static final int ALERT_NOTIFICATION_ID = 4202;
     private static final long POLL_INTERVAL_MS = 450L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -43,7 +67,12 @@ public class BlockerMonitorService extends Service {
     private String lastShieldLaunchedPkg = "";
     private long lastShieldLaunchedMs = 0L;
     private long lastNotificationUpdateMs = 0L;
-    private String lastNotifKey = "";
+
+    private WindowManager windowManager;
+    private View activeOverlayView = null;
+    private String activeOverlayPkg = "";
+    private String suppressReopenPkg = "";
+    private long suppressReopenUntilMs = 0L;
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
@@ -85,6 +114,8 @@ public class BlockerMonitorService extends Service {
             if (justExpired) {
                 vibrateBrief();
                 lastShieldLaunchedPkg = "";
+                suppressReopenPkg = "";
+                suppressReopenUntilMs = 0L;
             }
 
             if (isUsageStatsEnabled(BlockerMonitorService.this)) {
@@ -140,6 +171,7 @@ public class BlockerMonitorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         createNotificationChannel();
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
@@ -158,6 +190,8 @@ public class BlockerMonitorService extends Service {
             BlockerStore.revokeAllPasses(this);
             wasUnlockActive = false;
             lastShieldLaunchedPkg = "";
+            suppressReopenPkg = "";
+            suppressReopenUntilMs = 0L;
             if (!shouldRun(this)) {
                 stopMonitorCleanly();
                 return START_NOT_STICKY;
@@ -193,7 +227,9 @@ public class BlockerMonitorService extends Service {
             UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) return;
 
-            long begin = lastEventQueryMs == 0L ? (now - 1_800_000L) : Math.max(0L, lastEventQueryMs - 500L);
+            long begin = lastEventQueryMs == 0L
+                ? Math.max(0L, now - 21_600_000L)
+                : Math.max(0L, lastEventQueryMs - 500L);
             UsageEvents events = usm.queryEvents(begin, now);
             UsageEvents.Event event = new UsageEvents.Event();
             while (events != null && events.hasNextEvent()) {
@@ -201,7 +237,7 @@ public class BlockerMonitorService extends Service {
                 int type = event.getEventType();
                 if (type == UsageEvents.Event.ACTIVITY_RESUMED || type == UsageEvents.Event.MOVE_TO_FOREGROUND) {
                     String pkg = event.getPackageName();
-                    if (pkg != null && !pkg.isEmpty() && !isIgnoredTransientPackage(pkg)) {
+                    if (pkg != null && !pkg.isEmpty() && !BlockerStore.isTransientIgnoredPackage(pkg)) {
                         currentForegroundPkg = pkg;
                         BlockerStore.setLastForegroundPackage(this, pkg);
                     }
@@ -209,16 +245,62 @@ public class BlockerMonitorService extends Service {
             }
             lastEventQueryMs = now;
 
+            if (currentForegroundPkg.isEmpty()) {
+                List<UsageStats> recentStats = usm.queryUsageStats(
+                    UsageStatsManager.INTERVAL_DAILY,
+                    Math.max(0L, now - 300_000L),
+                    now
+                );
+                if (recentStats != null) {
+                    long latestUsed = 0L;
+                    String latestPkg = "";
+                    for (UsageStats stats : recentStats) {
+                        if (stats == null) continue;
+                        String pkg = stats.getPackageName();
+                        if (pkg == null || pkg.isEmpty() || BlockerStore.isTransientIgnoredPackage(pkg)) continue;
+                        if (stats.getLastTimeUsed() > latestUsed) {
+                            latestUsed = stats.getLastTimeUsed();
+                            latestPkg = pkg;
+                        }
+                    }
+                    if (!latestPkg.isEmpty()) {
+                        currentForegroundPkg = latestPkg;
+                        BlockerStore.setLastForegroundPackage(this, latestPkg);
+                    }
+                }
+            }
+
             if (currentForegroundPkg.isEmpty()) return;
 
+            if (!currentForegroundPkg.equals(suppressReopenPkg)) {
+                suppressReopenPkg = "";
+                suppressReopenUntilMs = 0L;
+            }
+
             if (!BlockerStore.isPackageBlockedNow(this, currentForegroundPkg)) {
+                dismissOverlay();
+                cancelAlertNotification();
                 if (!currentForegroundPkg.equals(lastShieldLaunchedPkg)) {
                     lastShieldLaunchedPkg = "";
                 }
                 return;
             }
 
-            if (!justExpired && currentForegroundPkg.equals(lastShieldLaunchedPkg) && (now - lastShieldLaunchedMs) < 1000L) {
+            if (!justExpired && currentForegroundPkg.equals(suppressReopenPkg) && now < suppressReopenUntilMs) {
+                return;
+            }
+
+            if (activeOverlayView != null && currentForegroundPkg.equals(activeOverlayPkg)) {
+                if (justExpired) {
+                    dismissOverlay();
+                } else {
+                    return;
+                }
+            }
+
+            if (!justExpired && activeOverlayView == null
+                && currentForegroundPkg.equals(lastShieldLaunchedPkg)
+                && (now - lastShieldLaunchedMs) < 900L) {
                 return;
             }
 
@@ -232,6 +314,13 @@ public class BlockerMonitorService extends Service {
         BlockerStore.incrementBlockedCount(this);
 
         String appName = resolveAppName(pkg);
+        boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
+
+        if (canOverlay && showWindowOverlay(pkg, appName, isExpired)) {
+            cancelAlertNotification();
+            return;
+        }
+
         Intent shieldIntent = new Intent(this, ShieldOverlayActivity.class);
         shieldIntent.putExtra(ShieldOverlayActivity.EXTRA_PACKAGE_NAME, pkg);
         shieldIntent.putExtra(ShieldOverlayActivity.EXTRA_APP_NAME, appName);
@@ -245,17 +334,369 @@ public class BlockerMonitorService extends Service {
         try {
             startActivity(shieldIntent);
         } catch (Exception ignored) {}
+
+        if (!canOverlay) {
+            postBlockedAppAlert(pkg, appName, isExpired);
+        }
     }
 
-    private boolean isIgnoredTransientPackage(String pkg) {
-        return pkg.equals("com.android.systemui")
-            || pkg.contains("inputmethod")
-            || pkg.equals("android")
-            || pkg.equals("com.android.dialer")
-            || pkg.equals("com.google.android.dialer")
-            || pkg.equals("com.android.phone")
-            || pkg.equals("com.android.packageinstaller")
-            || pkg.equals("com.google.android.packageinstaller");
+    private boolean showWindowOverlay(String pkg, String appName, boolean isExpired) {
+        if (windowManager == null) {
+            windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        }
+        if (windowManager == null) return false;
+
+        dismissOverlay();
+
+        try {
+            View overlayView = buildOverlayView(pkg, appName, isExpired);
+            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+            int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                type,
+                flags,
+                PixelFormat.TRANSLUCENT
+            );
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.dimAmount = 0.85f;
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+
+            windowManager.addView(overlayView, lp);
+            activeOverlayView = overlayView;
+            activeOverlayPkg = pkg;
+            return true;
+        } catch (Exception e) {
+            activeOverlayView = null;
+            activeOverlayPkg = "";
+            return false;
+        }
+    }
+
+    private void dismissOverlay() {
+        if (activeOverlayView != null && windowManager != null) {
+            try {
+                windowManager.removeViewImmediate(activeOverlayView);
+            } catch (Exception ignored) {
+                try {
+                    windowManager.removeView(activeOverlayView);
+                } catch (Exception ignored2) {}
+            }
+        }
+        activeOverlayView = null;
+        activeOverlayPkg = "";
+    }
+
+    private View buildOverlayView(String pkg, String appName, boolean isExpired) {
+        int vaultBalance = BlockerStore.getVaultBalance(this);
+        String topGoal = BlockerStore.getTopGoalTitle(this);
+        int blockedToday = BlockerStore.getBlockedCountToday(this);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.parseColor("#050505"));
+        scroll.setFillViewport(true);
+        scroll.setFocusableInTouchMode(true);
+        scroll.requestFocus();
+        scroll.setOnKeyListener((v, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                goHomeFromOverlay(pkg);
+                return true;
+            }
+            return false;
+        });
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setPadding(dp(24), dp(56), dp(24), dp(42));
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(
+                dp(24),
+                Math.max(dp(48), bars.top + dp(20)),
+                dp(24),
+                Math.max(dp(36), bars.bottom + dp(20))
+            );
+            return insets;
+        });
+        scroll.addView(root);
+
+        TextView badge = new TextView(this);
+        badge.setText(isExpired ? "TIME'S UP • AUTO-LOCKED" : "DRIVE OS • VAULT SHIELD");
+        badge.setTextColor(Color.parseColor(isExpired ? "#FB7185" : "#22D3EE"));
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setLetterSpacing(0.14f);
+        badge.setPadding(dp(14), dp(7), dp(14), dp(7));
+        badge.setBackground(roundedBg(isExpired ? "#2A0B14" : "#082F49", isExpired ? "#881337" : "#155E75", 999));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        badgeLp.bottomMargin = dp(24);
+        root.addView(badge, badgeLp);
+
+        ImageView iconView = new ImageView(this);
+        Drawable appIcon = loadAppIcon(pkg);
+        if (appIcon != null) {
+            iconView.setImageDrawable(appIcon);
+        } else {
+            iconView.setImageResource(android.R.drawable.ic_lock_lock);
+        }
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(72), dp(72));
+        iconLp.bottomMargin = dp(16);
+        root.addView(iconView, iconLp);
+
+        TextView title = new TextView(this);
+        title.setText(appName + " is Locked");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        titleLp.bottomMargin = dp(8);
+        root.addView(title, titleLp);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText(isExpired
+            ? "Your unlock timer ended. Return to your priorities or unlock with Vault minutes."
+            : "Take a breath before scrolling. Use earned Vault time or convince the AI Gatekeeper.");
+        subtitle.setTextColor(Color.parseColor("#94A3B8"));
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        subtitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        subLp.bottomMargin = dp(24);
+        root.addView(subtitle, subLp);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setBackground(roundedBg("#0F172A", "#1E293B", 22));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        cardLp.bottomMargin = dp(20);
+        root.addView(card, cardLp);
+
+        TextView vaultLabel = new TextView(this);
+        vaultLabel.setText("AVAILABLE VAULT BALANCE");
+        vaultLabel.setTextColor(Color.parseColor("#64748B"));
+        vaultLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        vaultLabel.setTypeface(null, Typeface.BOLD);
+        vaultLabel.setLetterSpacing(0.14f);
+        card.addView(vaultLabel);
+
+        TextView vaultVal = new TextView(this);
+        vaultVal.setText(vaultBalance + " mins");
+        vaultVal.setTextColor(Color.parseColor(vaultBalance > 0 ? "#34D399" : "#FB7185"));
+        vaultVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        vaultVal.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams vvLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        vvLp.topMargin = dp(4);
+        card.addView(vaultVal, vvLp);
+
+        if (topGoal != null && !topGoal.isEmpty()) {
+            View divider = new View(this);
+            divider.setBackgroundColor(Color.parseColor("#1E293B"));
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
+            );
+            divLp.topMargin = dp(14);
+            divLp.bottomMargin = dp(12);
+            card.addView(divider, divLp);
+
+            TextView goalCaption = new TextView(this);
+            goalCaption.setText("ACTIVE FOCUS PRIORITY");
+            goalCaption.setTextColor(Color.parseColor("#64748B"));
+            goalCaption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            goalCaption.setTypeface(null, Typeface.BOLD);
+            goalCaption.setLetterSpacing(0.12f);
+            card.addView(goalCaption);
+
+            TextView goalText = new TextView(this);
+            goalText.setText(topGoal);
+            goalText.setTextColor(Color.parseColor("#E2E8F0"));
+            goalText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            goalText.setTypeface(null, Typeface.BOLD);
+            LinearLayout.LayoutParams gtLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            gtLp.topMargin = dp(4);
+            card.addView(goalText, gtLp);
+        }
+
+        if (blockedToday > 0) {
+            TextView stats = new TextView(this);
+            stats.setText("Shielded " + blockedToday + " time" + (blockedToday == 1 ? "" : "s") + " today");
+            stats.setTextColor(Color.parseColor("#64748B"));
+            stats.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            stLp.topMargin = dp(10);
+            card.addView(stats, stLp);
+        }
+
+        if (vaultBalance >= 1) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            rowLp.bottomMargin = dp(12);
+            root.addView(row, rowLp);
+
+            Button btn1 = makeOverlayButton("Unlock 1m (Vault)", "#0891B2", "#22D3EE", Color.WHITE);
+            btn1.setOnClickListener(v -> unlockFromOverlay(pkg, appName, 1));
+            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+            b1Lp.rightMargin = vaultBalance >= 5 ? dp(8) : 0;
+            row.addView(btn1, b1Lp);
+
+            if (vaultBalance >= 5) {
+                Button btn5 = makeOverlayButton("Unlock 5m", "#0F172A", "#0891B2", Color.parseColor("#67E8F9"));
+                btn5.setOnClickListener(v -> unlockFromOverlay(pkg, appName, 5));
+                LinearLayout.LayoutParams b5Lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+                b5Lp.leftMargin = dp(8);
+                row.addView(btn5, b5Lp);
+            }
+        }
+
+        Button gkBtn = makeOverlayButton("Ask AI Gatekeeper", "#2563EB", "#60A5FA", Color.WHITE);
+        gkBtn.setOnClickListener(v -> openGatekeeperFromOverlay(pkg, appName));
+        LinearLayout.LayoutParams gkLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(54)
+        );
+        gkLp.bottomMargin = dp(12);
+        root.addView(gkBtn, gkLp);
+
+        if (vaultBalance <= 0) {
+            Button earnBtn = makeOverlayButton("Earn Minutes in Drive OS", "#064E3B", "#10B981", Color.parseColor("#A7F3D0"));
+            earnBtn.setOnClickListener(v -> openDriveOsFromOverlay(pkg));
+            LinearLayout.LayoutParams earnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
+            );
+            earnLp.bottomMargin = dp(12);
+            root.addView(earnBtn, earnLp);
+        }
+
+        Button homeBtn = makeOverlayButton("Return to Focus (Close App)", "#111827", "#334155", Color.parseColor("#E2E8F0"));
+        homeBtn.setOnClickListener(v -> goHomeFromOverlay(pkg));
+        LinearLayout.LayoutParams homeLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
+        );
+        root.addView(homeBtn, homeLp);
+
+        return scroll;
+    }
+
+    private void unlockFromOverlay(String pkg, String appName, int minutes) {
+        String reason = "Unlocked " + appName + " (" + minutes + "m from Shield)";
+        boolean ok = BlockerStore.deductVaultFromShield(this, minutes, reason);
+        if (!ok) {
+            Toast.makeText(this, "Not enough Vault minutes", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        BlockerStore.grantTempPass(this, pkg, minutes);
+        wasUnlockActive = true;
+        dismissOverlay();
+        cancelAlertNotification();
+        AppBlockerPlugin.notifyVaultUpdatedFromShield();
+        updateNotificationIfNeeded(System.currentTimeMillis());
+    }
+
+    private void openGatekeeperFromOverlay(String pkg, String appName) {
+        BlockerStore.setPendingGatekeeper(this, pkg, appName);
+        suppressReopenPkg = pkg;
+        suppressReopenUntilMs = System.currentTimeMillis() + 2000L;
+
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.putExtra("shield_action", "gatekeeper");
+        intent.putExtra("shield_pkg", pkg);
+        intent.putExtra("shield_app", appName);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            startActivity(intent);
+        } catch (Exception ignored) {}
+        AppBlockerPlugin.notifyGatekeeperRequested(pkg, appName);
+        handler.postDelayed(this::dismissOverlay, 150L);
+    }
+
+    private void openDriveOsFromOverlay(String pkg) {
+        suppressReopenPkg = pkg;
+        suppressReopenUntilMs = System.currentTimeMillis() + 2000L;
+
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            startActivity(intent);
+        } catch (Exception ignored) {}
+        handler.postDelayed(this::dismissOverlay, 150L);
+    }
+
+    private void goHomeFromOverlay(String pkg) {
+        suppressReopenPkg = pkg;
+        suppressReopenUntilMs = System.currentTimeMillis() + 2000L;
+        currentForegroundPkg = "";
+
+        Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+        homeIntent.addCategory(Intent.CATEGORY_HOME);
+        homeIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        try {
+            startActivity(homeIntent);
+        } catch (Exception ignored) {}
+        handler.postDelayed(this::dismissOverlay, 150L);
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()
+        ));
+    }
+
+    private GradientDrawable roundedBg(String fillHex, String strokeHex, int radiusDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(fillHex));
+        if (strokeHex != null) {
+            gd.setStroke(dp(1), Color.parseColor(strokeHex));
+        }
+        gd.setCornerRadius(dp(radiusDp));
+        return gd;
+    }
+
+    private Button makeOverlayButton(String text, String fillHex, String strokeHex, int textColor) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setAllCaps(false);
+        btn.setTextColor(textColor);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        btn.setTypeface(null, Typeface.BOLD);
+        btn.setStateListAnimator(null);
+        btn.setBackground(roundedBg(fillHex, strokeHex, 16));
+        return btn;
+    }
+
+    private Drawable loadAppIcon(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return null;
+        try {
+            return getPackageManager().getApplicationIcon(pkg);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private boolean isUsageStatsEnabled(Context ctx) {
@@ -276,6 +717,8 @@ public class BlockerMonitorService extends Service {
     private void stopMonitorCleanly() {
         isRunning = false;
         handler.removeCallbacks(tickRunnable);
+        dismissOverlay();
+        cancelAlertNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } else {
@@ -303,6 +746,41 @@ public class BlockerMonitorService extends Service {
                 } else {
                     v.vibrate(300);
                 }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void postBlockedAppAlert(String pkg, String appName, boolean isExpired) {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        Intent shieldIntent = new Intent(this, ShieldOverlayActivity.class);
+        shieldIntent.putExtra(ShieldOverlayActivity.EXTRA_PACKAGE_NAME, pkg);
+        shieldIntent.putExtra(ShieldOverlayActivity.EXTRA_APP_NAME, appName);
+        shieldIntent.putExtra(ShieldOverlayActivity.EXTRA_EXPIRED, isExpired);
+        shieldIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+
+        PendingIntent pi = PendingIntent.getActivity(
+            this, 2, shieldIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle(appName + " is Locked")
+            .setContentText("Enable 'Instant Lock Screen' (Display over other apps) in App Shield to cover apps automatically.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setContentIntent(pi);
+
+        nm.notify(ALERT_NOTIFICATION_ID, builder.build());
+    }
+
+    private void cancelAlertNotification() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(ALERT_NOTIFICATION_ID);
             }
         } catch (Exception ignored) {}
     }
@@ -374,16 +852,24 @@ public class BlockerMonitorService extends Service {
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "App Shield & Vault Timer",
                 NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("Keeps App Shield active and shows remaining unlock time.");
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.createNotificationChannel(channel);
-            }
+            nm.createNotificationChannel(channel);
+
+            NotificationChannel alertChannel = new NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "Locked App Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            alertChannel.setDescription("Alerts when a locked app is opened without overlay permission.");
+            nm.createNotificationChannel(alertChannel);
         }
     }
 
@@ -391,6 +877,8 @@ public class BlockerMonitorService extends Service {
     public void onDestroy() {
         isRunning = false;
         handler.removeCallbacks(tickRunnable);
+        dismissOverlay();
+        cancelAlertNotification();
         try {
             unregisterReceiver(screenReceiver);
         } catch (Exception ignored) {}

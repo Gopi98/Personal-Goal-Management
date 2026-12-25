@@ -160,19 +160,42 @@ public final class BlockerStore {
         return soonest == Long.MAX_VALUE ? 0L : soonest;
     }
 
+    public static boolean shouldBlockPackage(
+        boolean blockerEnabled,
+        boolean isPackageLocked,
+        long globalUnlockUntilMs,
+        long tempPassUntilMs,
+        long nowMs
+    ) {
+        if (!blockerEnabled || !isPackageLocked) return false;
+        if (globalUnlockUntilMs > nowMs) return false;
+        return tempPassUntilMs <= nowMs;
+    }
+
+    public static boolean isTransientIgnoredPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        return pkg.equals("com.android.systemui")
+            || pkg.contains("inputmethod")
+            || pkg.equals("android")
+            || pkg.equals("com.android.dialer")
+            || pkg.equals("com.google.android.dialer")
+            || pkg.equals("com.android.phone")
+            || pkg.equals("com.android.packageinstaller")
+            || pkg.equals("com.google.android.packageinstaller")
+            || pkg.equals("com.oplus.screenshot")
+            || pkg.equals("com.oneplus.screenshot")
+            || pkg.equals("com.oplus.exserviceui");
+    }
+
     public static synchronized boolean isPackageBlockedNow(Context ctx, String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
         if (pkg.equals(ctx.getPackageName())) return false;
-        if (!isBlockerEnabled(ctx)) return false;
 
-        Set<String> locked = getLockedPackages(ctx);
-        if (!locked.contains(pkg)) return false;
-
-        long now = System.currentTimeMillis();
-        if (getGlobalUnlockUntil(ctx) > now) return false;
-
+        boolean enabled = isBlockerEnabled(ctx);
+        boolean locked = getLockedPackages(ctx).contains(pkg);
+        long globalUntil = getGlobalUnlockUntil(ctx);
         Long passUntil = getActiveTempPasses(ctx).get(pkg);
-        return passUntil == null || passUntil <= now;
+        return shouldBlockPackage(enabled, locked, globalUntil, passUntil != null ? passUntil : 0L, System.currentTimeMillis());
     }
 
     public static synchronized boolean deductVaultFromShield(Context ctx, int minutes, String reason) {
