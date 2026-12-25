@@ -221,7 +221,7 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
   const activePassCount = Object.values(tempPasses).filter((until) => until > nowMs).length;
   const globalBreakEnd = Number(localStorage.getItem('timeBankEndTime')) || 0;
   const isGlobalBreakActive = globalBreakEnd > nowMs;
-  const coreReady = !nativeAndroid || (permissions.accessibilityEnabled && permissions.overlayEnabled);
+  const coreReady = !nativeAndroid || (permissions.usageStatsEnabled && permissions.overlayEnabled);
 
   const formatCountdown = (untilMs: number) => {
     const sec = Math.max(0, Math.floor((untilMs - nowMs) / 1000));
@@ -331,30 +331,30 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Accessibility */}
+            {/* Usage Stats (Replaces Accessibility to stay Play Protect safe) */}
             <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-sm font-bold text-white flex items-center gap-1.5">
-                  {permissions.accessibilityEnabled ? (
+                  {permissions.usageStatsEnabled ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                   ) : (
                     <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
                   )}
-                  App Launch Detector
+                  App Usage Access
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Accessibility Service to catch locked app opens.
+                  Required: detects locked apps opening &amp; tracks daily screen time.
                 </p>
               </div>
               <button
-                onClick={() => AppBlockerBridge.openAccessibilitySettings()}
+                onClick={() => AppBlockerBridge.openUsageStatsSettings()}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold flex-shrink-0 ${
-                  permissions.accessibilityEnabled
+                  permissions.usageStatsEnabled
                     ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20'
                     : 'bg-blue-600 hover:bg-blue-500 text-white'
                 }`}
               >
-                {permissions.accessibilityEnabled ? 'Active' : 'Enable'}
+                {permissions.usageStatsEnabled ? 'Active' : 'Enable'}
               </button>
             </div>
 
@@ -370,7 +370,7 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
                   Instant Lock Screen
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Display over other apps to show Vault Shield.
+                  Required: display over other apps to show Vault Shield.
                 </p>
               </div>
               <button
@@ -385,33 +385,6 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
               </button>
             </div>
 
-            {/* Usage Stats */}
-            <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-white flex items-center gap-1.5">
-                  {permissions.usageStatsEnabled ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                  ) : (
-                    <Clock className="w-4 h-4 text-slate-400 flex-shrink-0" />
-                  )}
-                  Screen Time Insights
-                </p>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Optional: view today&apos;s minutes per app &amp; auto-relock.
-                </p>
-              </div>
-              <button
-                onClick={() => AppBlockerBridge.openUsageStatsSettings()}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex-shrink-0 ${
-                  permissions.usageStatsEnabled
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                }`}
-              >
-                {permissions.usageStatsEnabled ? 'Active' : 'Allow'}
-              </button>
-            </div>
-
             {/* Notifications */}
             <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -421,10 +394,10 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
                   ) : (
                     <AlertCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
                   )}
-                  Pass Countdown Timer
+                  Shield &amp; Pass Timer
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Shows remaining unlock time &amp; auto-relocks.
+                  Shows remaining unlock time &amp; keeps Shield running.
                 </p>
               </div>
               <button
@@ -444,7 +417,7 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
             </div>
 
             {/* Battery Unrestricted (Critical for OnePlus / OxygenOS) */}
-            <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3 sm:col-span-2">
+            <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-sm font-bold text-white flex items-center gap-1.5">
                   {permissions.batteryOptimizationIgnored ? (
@@ -452,10 +425,10 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
                   ) : (
                     <BatteryCharging className="w-4 h-4 text-amber-400 flex-shrink-0" />
                   )}
-                  Unrestricted Background Battery (OnePlus / OxygenOS)
+                  Unrestricted Battery
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Prevents OxygenOS from sleeping the Accessibility Shield or countdown timer in the background.
+                  Keeps App Shield alive in the background on OnePlus.
                 </p>
               </div>
               <button
@@ -471,19 +444,9 @@ export const AppShieldView: React.FC<AppShieldViewProps> = ({
             </div>
           </div>
 
-          {(!permissions.accessibilityEnabled ||
-            (permissions.deviceManufacturer || '').toLowerCase().includes('oneplus')) && (
-            <div className="text-[11px] text-amber-200/90 bg-amber-950/30 border border-amber-500/20 rounded-xl px-3.5 py-2.5 leading-relaxed space-y-1">
-              {!permissions.accessibilityEnabled && (
-                <p>
-                  <strong>Android 13+ Sideload Tip:</strong> If &ldquo;Drive OS App Shield&rdquo; is grayed out in Accessibility Settings, open <strong>Settings → Apps → Drive OS → ⋮ (top-right) → Allow restricted settings</strong>, then return and enable it.
-                </p>
-              )}
-              {(permissions.deviceManufacturer || '').toLowerCase().includes('oneplus') && (
-                <p>
-                  <strong>OnePlus Tip:</strong> In Recents, tap <strong>⋮ → Lock</strong> on Drive OS and set <strong>App Info → Battery usage → Allow background activity</strong> so OxygenOS never stops your app blocker.
-                </p>
-              )}
+          {(permissions.deviceManufacturer || '').toLowerCase().includes('oneplus') && (
+            <div className="text-[11px] text-amber-200/90 bg-amber-950/30 border border-amber-500/20 rounded-xl px-3.5 py-2.5 leading-relaxed">
+              <strong>OnePlus Tip:</strong> In Recents, tap <strong>⋮ → Lock</strong> on Drive OS and set <strong>App Info → Battery usage → Allow background activity</strong> so OxygenOS never stops your app blocker.
             </div>
           )}
 

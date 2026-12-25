@@ -1,11 +1,9 @@
 package io.github.gopi98.driveos;
 
 import android.Manifest;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.AppOpsManager;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -19,7 +17,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Base64;
-import android.view.accessibility.AccessibilityManager;
 
 import androidx.core.app.NotificationManagerCompat;
 
@@ -63,6 +60,7 @@ public class AppBlockerPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+        BlockerMonitorService.syncServiceState(getContext());
     }
 
     public static void notifyGatekeeperRequested(String pkg, String appName) {
@@ -86,7 +84,7 @@ public class AppBlockerPlugin extends Plugin {
     public void getPermissionStatus(PluginCall call) {
         Context ctx = getContext();
         JSObject ret = new JSObject();
-        ret.put("accessibilityEnabled", isAccessibilityEnabled(ctx));
+        ret.put("accessibilityEnabled", false);
         ret.put("overlayEnabled", Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx));
         ret.put("usageStatsEnabled", isUsageStatsEnabled(ctx));
         ret.put("notificationsEnabled", NotificationManagerCompat.from(ctx).areNotificationsEnabled());
@@ -278,6 +276,7 @@ public class AppBlockerPlugin extends Plugin {
             }
         }
         BlockerStore.setLockedPackages(getContext(), pkgs);
+        BlockerMonitorService.syncServiceState(getContext());
 
         JSArray out = new JSArray();
         for (String p : pkgs) out.put(p);
@@ -320,9 +319,7 @@ public class AppBlockerPlugin extends Plugin {
             BlockerStore.setStrictness(ctx, call.getString("strictness", "balanced"));
         }
 
-        if (BlockerStore.hasAnyActiveUnlock(ctx)) {
-            BlockerMonitorService.ensureRunning(ctx);
-        }
+        BlockerMonitorService.syncServiceState(ctx);
 
         JSObject passesObj = new JSObject();
         for (Map.Entry<String, Long> e : BlockerStore.getActiveTempPasses(ctx).entrySet()) {
@@ -359,7 +356,7 @@ public class AppBlockerPlugin extends Plugin {
         }
 
         long untilMs = BlockerStore.grantTempPass(ctx, pkg, Math.max(1, minutes));
-        BlockerMonitorService.ensureRunning(ctx);
+        BlockerMonitorService.syncServiceState(ctx);
 
         if (launchApp) {
             try {
@@ -381,7 +378,7 @@ public class AppBlockerPlugin extends Plugin {
     public void revokeAllPasses(PluginCall call) {
         Context ctx = getContext();
         BlockerStore.revokeAllPasses(ctx);
-        BlockerMonitorService.stopService(ctx);
+        BlockerMonitorService.syncServiceState(ctx);
         call.resolve();
     }
 
@@ -407,30 +404,6 @@ public class AppBlockerPlugin extends Plugin {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         getContext().startActivity(intent);
         call.resolve();
-    }
-
-    private boolean isAccessibilityEnabled(Context ctx) {
-        try {
-            AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
-            if (am != null) {
-                List<AccessibilityServiceInfo> enabledServices =
-                    am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
-                String targetId = ctx.getPackageName() + "/" + AppBlockerAccessibilityService.class.getName();
-                String shortTargetId = ctx.getPackageName() + "/.AppBlockerAccessibilityService";
-                for (AccessibilityServiceInfo info : enabledServices) {
-                    String id = info.getId();
-                    if (targetId.equals(id) || shortTargetId.equals(id)) {
-                        return true;
-                    }
-                }
-            }
-            String pref = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            if (pref != null) {
-                ComponentName cn = new ComponentName(ctx, AppBlockerAccessibilityService.class);
-                return pref.contains(cn.flattenToString()) || pref.contains(cn.flattenToShortString());
-            }
-        } catch (Exception ignored) {}
-        return false;
     }
 
     private boolean isUsageStatsEnabled(Context ctx) {
