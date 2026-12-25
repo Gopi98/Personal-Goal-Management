@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Wallet, Clock, Lock, Unlock, Play, Square, BellRing, Target, CheckSquare, BookOpen, Flame, AlertCircle, History, Music, Sparkles, Volume2 } from 'lucide-react';
+import { Wallet, Clock, Lock, Unlock, Play, Square, BellRing, Target, CheckSquare, BookOpen, Flame, AlertCircle, History, Music, Sparkles, Volume2, Shield } from 'lucide-react';
 import { useHub, addTimeBankBalance, updateUserMetadata } from '../lib/HubContext';
 import { pushNotification, scheduleBackgroundNotification, cancelBackgroundNotification } from '../lib/notify';
+import { AppBlockerBridge, getLocalLockedApps, getStoredBlockerEnabled, getStoredStrictness } from '../lib/appBlocker';
 import { doc, setDoc, updateDoc, Timestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
@@ -316,6 +317,13 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
       setTimerFinished(false);
       const targetTimeMs = Date.now() + minutes * 60 * 1000;
       localStorage.setItem('timeBankEndTime', targetTimeMs.toString());
+      AppBlockerBridge.syncVaultState({
+        balanceMinutes: Math.max(0, timeBalance - minutes),
+        globalUnlockUntilMs: targetTimeMs,
+        blockerEnabled: getStoredBlockerEnabled(),
+        topGoalTitle: '',
+        strictness: getStoredStrictness()
+      }).catch(() => {});
       
       scheduleBackgroundNotification("Time's up!", "Your break has ended. Close your apps and get back to work.", targetTimeMs, 'timebank-timer');
 
@@ -359,6 +367,15 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
     localStorage.removeItem('timeBankEndTime');
     cancelBackgroundNotification('timebank-timer');
     stopTimeBankLock();
+    AppBlockerBridge.revokeAllPasses().catch(() => {});
+    const latestBal = parseInt(localStorage.getItem('timeBankBalance') || '45', 10);
+    AppBlockerBridge.syncVaultState({
+      balanceMinutes: latestBal,
+      globalUnlockUntilMs: 0,
+      blockerEnabled: getStoredBlockerEnabled(),
+      topGoalTitle: '',
+      strictness: getStoredStrictness()
+    }).catch(() => {});
 
     if (user) {
       try {
@@ -571,6 +588,35 @@ export const TimeBankView = ({ setActiveView }: { setActiveView?: React.Dispatch
                   </div>
                 </motion.div>
               )}
+
+              {/* Android App Shield quick link */}
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-slate-950/60 p-5 rounded-2xl border border-cyan-500/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-left"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/25 text-cyan-400">
+                    <Shield className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-black tracking-wider uppercase text-white">
+                      App Shield &amp; AI Gatekeeper
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {getLocalLockedApps().length} app(s) protected. Start a Vault timer to unlock them, or let the AI Gatekeeper guard them.
+                    </p>
+                  </div>
+                </div>
+                {setActiveView && (
+                  <button
+                    onClick={() => setActiveView('shield')}
+                    className="self-start sm:self-center px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black uppercase tracking-wider flex-shrink-0 transition-colors"
+                  >
+                    Select Apps
+                  </button>
+                )}
+              </motion.div>
 
               {/* Break Atmosphere / Wake Lock selector */}
               <motion.div 

@@ -1,20 +1,72 @@
-export const callGeminiProxy = async (model: string, contents: any[], config?: any) => {
-  const res = await fetch("/api/gemini/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, contents, config })
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = {};
+import { GoogleGenAI } from "@google/genai";
+
+export const getStoredGeminiApiKey = (): string => {
+  try {
+    const localKey = localStorage.getItem("drive_gemini_api_key");
+    if (localKey && localKey.trim()) return localKey.trim();
+  } catch {}
+  const envKey = (import.meta as any)?.env?.VITE_GEMINI_API_KEY;
+  return typeof envKey === "string" ? envKey.trim() : "";
+};
+
+export const setStoredGeminiApiKey = (key: string) => {
+  try {
+    if (key.trim()) {
+      localStorage.setItem("drive_gemini_api_key", key.trim());
+    } else {
+      localStorage.removeItem("drive_gemini_api_key");
     }
-    throw new Error(data?.error || `HTTP Error ${res.status}: ${text}`);
+  } catch {}
+};
+
+export const callGeminiProxy = async (model: string, contents: any[], config?: any) => {
+  const directKey = getStoredGeminiApiKey();
+
+  const tryDirectSdk = async () => {
+    if (!directKey) throw new Error("No Gemini API key configured");
+    const ai = new GoogleGenAI({ apiKey: directKey });
+    const response = await ai.models.generateContent({ model, contents, config });
+    return {
+      text: response.text || "",
+      functionCalls: response.functionCalls || [],
+      isQuotaError: false
+    };
+  };
+
+  // In Capacitor native Android or GitHub Pages static host, there is no local /api/gemini/generate Express server.
+  const isCapacitorNative =
+    typeof window !== "undefined" && !!(window as any).Capacitor?.isNativePlatform?.();
+
+  if (isCapacitorNative && directKey) {
+    return tryDirectSdk();
   }
-  return res.json();
+
+  try {
+    const res = await fetch("/api/gemini/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, contents, config })
+    });
+    if (!res.ok) {
+      if (directKey) {
+        return tryDirectSdk();
+      }
+      const text = await res.text().catch(() => "");
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = {};
+      }
+      throw new Error(data?.error || `HTTP Error ${res.status}: ${text}`);
+    }
+    return res.json();
+  } catch (err) {
+    if (directKey) {
+      return tryDirectSdk();
+    }
+    throw err;
+  }
 };
 
 const getAI = () => {
@@ -714,3 +766,141 @@ export const smartTaskPrioritization = async (tasks: any[]) => {
     return [];
   }
 };
+
+export type GatekeeperStrictness = 'strict' | 'balanced' | 'gentle';
+
+export interface GatekeeperDecision {
+  decision: 'approve' | 'deny' | 'negotiate';
+  grantedMinutes: number;
+  reply: string;
+  usedFallback?: boolean;
+}
+
+const offlineGatekeeperEvaluate = (
+  appName: string,
+  userMessage: string,
+  strictness: GatekeeperStrictness,
+  pendingTasksCount: number
+): GatekeeperDecision => {
+  const lower = userMessage.toLowerCase().trim();
+  const vaguePhrases = ['bored', 'scroll', 'nothing', 'just check', 'kill time', 'relax', 'idk', 'dunno', 'meme', 'reels', 'shorts'];
+  const specificPhrases = ['work', 'message', 'reply', 'urgent', 'client', 'boss', 'family', 'call', 'tutorial', 'study', 'bank', 'otp', 'payment', 'map', 'ride', 'deliver', 'email', 'doctor'];
+
+  const isVague = vaguePhrases.some((p) => lower.includes(p)) || lower.length < 12;
+  const isSpecific = specificPhrases.some((p) => lower.includes(p));
+
+  if (isVague && !isSpecific) {
+    return {
+      decision: 'deny',
+      grantedMinutes: 0,
+      usedFallback: true,
+      reply:
+        strictness === 'strict'
+          ? `Hold on — ${appName} is shielded. "${userMessage}" sounds like impulse scrolling${pendingTasksCount > 0 ? ` while you still have ${pendingTasksCount} pending task(s)` : ''}. State a specific, necessary purpose or earn time in your Vault first.`
+          : `Pause for a second. What specifically do you need to do inside ${appName}, and how many minutes will it take?`
+    };
+  }
+
+  if (isSpecific || (strictness === 'gentle' && lower.length >= 15)) {
+    const mins = strictness === 'strict' ? 3 : strictness === 'balanced' ? 5 : 10;
+    return {
+      decision: 'approve',
+      grantedMinutes: mins,
+      usedFallback: true,
+      reply: `Access granted for ${mins} minutes to handle that inside ${appName}. When the timer hits zero, ${appName} will lock automatically.`
+    };
+  }
+
+  return {
+    decision: 'negotiate',
+    grantedMinutes: 0,
+    usedFallback: true,
+    reply: `Tell me the exact task you need to finish in ${appName} and how long you need (for example: "Reply to my teammate, 3 minutes").`
+  };
+};
+
+export const evaluateGatekeeperRequest = async (params: {
+  appName: string;
+  packageName: string;
+  userMessage: string;
+  history: { role: 'user' | 'model'; text: string }[];
+  strictness: GatekeeperStrictness;
+  vaultBalance: number;
+  goals: any[];
+  tasks: any[];
+}): Promise<GatekeeperDecision> => {
+  const { appName, userMessage, history, strictness, vaultBalance, goals, tasks } = params;
+
+  const pendingTasks = tasks
+    .filter((t: any) => !t.completed)
+    .slice(0, 6)
+    .map((t: any) => `[${t.priority || 'B'}] ${t.title}`);
+
+  const activeGoals = goals
+    .filter((g: any) => !g.completed)
+    .slice(0, 4)
+    .map((g: any) => `${g.title} (${g.type})`);
+
+  const strictnessGuide =
+    strictness === 'strict'
+      ? 'STRICT MODE: Guard attention fiercely. Deny vague excuses, boredom, passive scrolling, or entertainment unless the user has a concrete, time-sensitive necessity. Max pass: 5 minutes.'
+      : strictness === 'balanced'
+      ? 'BALANCED MODE: Challenge impulse opens once. Approve clear, intentional, time-bound needs (messaging someone back, checking info, a planned short break) for 3-10 minutes.'
+      : 'GENTLE MODE: Act as a mindful coach. Ask for intention if vague, and approve reasonable requests for 5-15 minutes with an encouraging reminder.';
+
+  const systemInstruction = `You are the Drive OS AI Gatekeeper (inspired by Threshold). The user is trying to open a locked Android app: "${appName}".
+${strictnessGuide}
+
+User Context:
+- Vault Balance: ${vaultBalance} minutes
+- Active Goals: ${activeGoals.length ? activeGoals.join('; ') : 'None listed'}
+- Pending Tasks: ${pendingTasks.length ? pendingTasks.join('; ') : 'None listed'}
+
+Rules:
+1. Respond with ONLY valid JSON (no markdown fences):
+{"decision":"approve"|"deny"|"negotiate","grantedMinutes":number,"reply":"short direct response max 2 sentences"}
+2. If decision is "approve", set grantedMinutes between 2 and 15 (respecting strictness).
+3. If decision is "deny" or "negotiate", set grantedMinutes to 0 and reference their pending tasks/goals naturally when relevant.
+4. Keep reply crisp, conversational, and firm like a real focus gatekeeper.`;
+
+  const contents = [
+    ...history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
+    { role: 'user', parts: [{ text: userMessage }] }
+  ];
+
+  try {
+    const ai = getAI();
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents,
+      config: {
+        systemInstruction,
+        temperature: 0.35
+      }
+    });
+
+    const rawText = (response.text || '').trim();
+    const match = rawText.match(/\{[\s\S]*\}/);
+    if (match) {
+      const parsed = JSON.parse(match[0]);
+      const decision =
+        parsed.decision === 'approve' || parsed.decision === 'deny' || parsed.decision === 'negotiate'
+          ? parsed.decision
+          : 'negotiate';
+      const grantedMinutes =
+        decision === 'approve'
+          ? Math.max(1, Math.min(30, Number(parsed.grantedMinutes) || 5))
+          : 0;
+      return {
+        decision,
+        grantedMinutes,
+        reply: String(parsed.reply || 'State your intention clearly before opening this app.')
+      };
+    }
+    throw new Error('Malformed JSON from Gatekeeper AI');
+  } catch (err) {
+    console.warn('Gatekeeper AI fallback triggered:', err);
+    return offlineGatekeeperEvaluate(appName, userMessage, strictness, pendingTasks.length);
+  }
+};
+

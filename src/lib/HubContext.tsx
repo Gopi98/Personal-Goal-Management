@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Goal, Task, Habit, Subtask, Reflection, FocusSession, Automation } from './types';
 import { db, auth } from './firebase';
 import { collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
-import { onAuthStateChanged, User, signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
+import { onAuthStateChanged, User, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider } from 'firebase/auth';
 import { getReflectionInsight, smartTaskPrioritization } from './gemini';
 import confetti from 'canvas-confetti';
 
@@ -184,6 +184,9 @@ export const addTimeBankBalance = async (amount: number, reason: string = "Syste
 
 interface HubContextType {
   user: User | null;
+  isGuestMode: boolean;
+  enterGuestMode: () => void;
+  exitGuestMode: () => void;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   
@@ -237,39 +240,114 @@ interface HubContextType {
 
 const HubContext = createContext<HubContextType | undefined>(undefined);
 
+const readGuestList = <T,>(key: string): T[] => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+};
+
 export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('drive_guest_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
   
-  const [goals, setGoals] = useState<Goal[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [habits, setHabits] = useState<Habit[]>([]);
-  const [reflections, setReflections] = useState<Reflection[]>([]);
-  const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
+  const [goals, setGoals] = useState<Goal[]>(() =>
+    localStorage.getItem('drive_guest_mode') === 'true' ? readGuestList<Goal>('drive_guest_goals') : []
+  );
+  const [tasks, setTasks] = useState<Task[]>(() =>
+    localStorage.getItem('drive_guest_mode') === 'true' ? readGuestList<Task>('drive_guest_tasks') : []
+  );
+  const [habits, setHabits] = useState<Habit[]>(() =>
+    localStorage.getItem('drive_guest_mode') === 'true' ? readGuestList<Habit>('drive_guest_habits') : []
+  );
+  const [reflections, setReflections] = useState<Reflection[]>(() =>
+    localStorage.getItem('drive_guest_mode') === 'true' ? readGuestList<Reflection>('drive_guest_reflections') : []
+  );
+  const [focusSessions, setFocusSessions] = useState<FocusSession[]>(() =>
+    localStorage.getItem('drive_guest_mode') === 'true' ? readGuestList<FocusSession>('drive_guest_sessions') : []
+  );
   const [selectedMood, setSelectedMood] = useState<string | null>(() => localStorage.getItem('hub_mood'));
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const [automations, setAutomations] = useState<Automation[]>([]);
 
   useEffect(() => {
+    getRedirectResult(auth).catch(() => {});
     const unsub = onAuthStateChanged(auth, u => {
       setUser(u);
+      if (u) {
+        setIsGuestMode(false);
+        try { localStorage.removeItem('drive_guest_mode'); } catch {}
+      }
     });
     return () => unsub();
   }, []);
 
+  useEffect(() => {
+    if (!user && isGuestMode) {
+      try {
+        localStorage.setItem('drive_guest_goals', JSON.stringify(goals));
+        localStorage.setItem('drive_guest_tasks', JSON.stringify(tasks));
+        localStorage.setItem('drive_guest_habits', JSON.stringify(habits));
+        localStorage.setItem('drive_guest_reflections', JSON.stringify(reflections));
+        localStorage.setItem('drive_guest_sessions', JSON.stringify(focusSessions));
+      } catch {}
+    }
+  }, [user, isGuestMode, goals, tasks, habits, reflections, focusSessions]);
+
+  const enterGuestMode = () => {
+    try { localStorage.setItem('drive_guest_mode', 'true'); } catch {}
+    setGoals(readGuestList<Goal>('drive_guest_goals'));
+    setTasks(readGuestList<Task>('drive_guest_tasks'));
+    setHabits(readGuestList<Habit>('drive_guest_habits'));
+    setReflections(readGuestList<Reflection>('drive_guest_reflections'));
+    setFocusSessions(readGuestList<FocusSession>('drive_guest_sessions'));
+    setIsGuestMode(true);
+  };
+
+  const exitGuestMode = () => {
+    try { localStorage.removeItem('drive_guest_mode'); } catch {}
+    setIsGuestMode(false);
+  };
+
   const signIn = async () => {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
     try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({
-        prompt: 'select_account'
-      });
       await signInWithPopup(auth, provider);
     } catch (error: any) {
+      const code = error?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirErr: any) {
+          console.error('Redirect sign-in error:', redirErr);
+        }
+      }
       console.error("Sign-in error:", error);
-      alert(`Sign in failed. If you are viewing this in an iframe/preview, try opening the app in a new tab. Error: ${error.message}`);
+      alert(`Google Sign-In unavailable in this WebView (${error.message}). You can use "Continue Locally on Device" instead.`);
     }
   };
   
   const signOutUser = async () => {
+    if (isGuestMode && !user) {
+      exitGuestMode();
+      return;
+    }
     await auth.signOut();
   };
 
@@ -488,18 +566,22 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [selectedMood]);
 
   const addFocusSession = async (duration: number, type: 'work' | 'break', taskId?: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const id = Math.random().toString(36).substr(2, 9);
-    const docRef = doc(db, `users/${user.uid}/focusSessions`, id);
-    const data: any = { duration, type, date: new Date().toISOString(), ownerId: user.uid };
+    const data: any = { id, duration, type, date: new Date().toISOString(), ownerId: user?.uid || 'guest' };
     if (taskId) data.taskId = taskId;
+    if (!user) {
+      setFocusSessions(prev => [data as FocusSession, ...prev]);
+      return;
+    }
+    const docRef = doc(db, `users/${user.uid}/focusSessions`, id);
     try {
       await setDoc(docRef, data);
     } catch(e) { handleFirestoreError(e, OperationType.CREATE, docRef.path); }
   };
 
   const addGoal = async (g: any): Promise<string | undefined> => {
-    if (!user) return undefined;
+    if (!user && !isGuestMode) return undefined;
     
     // Check for duplicate uncompleted goal of the same type
     const existingGoal = goals.find(x => 
@@ -513,13 +595,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const id = Math.random().toString(36).substr(2, 9);
-    const docRef = doc(db, `users/${user.uid}/goals`, id);
     const data: any = {
       ...g,
+      id,
       createdAt: new Date().toISOString(),
       progress: 0,
       subtasks: g.subtasks || [],
-      ownerId: user.uid
+      ownerId: user?.uid || 'guest'
     };
     if (data.parentGoalId === undefined) {
       delete data.parentGoalId;
@@ -542,7 +624,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     
     const cleanedData = deepClean(data);
+
+    if (!user) {
+      setGoals(prev => [cleanedData as Goal, ...prev]);
+      return id;
+    }
     
+    const docRef = doc(db, `users/${user.uid}/goals`, id);
     try { await setDoc(docRef, cleanedData); } catch(e) { handleFirestoreError(e, OperationType.CREATE, docRef.path); }
     return id;
   };
@@ -763,7 +851,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addTask = async (t: any): Promise<string | undefined> => {
-    if (!user) return undefined;
+    if (!user && !isGuestMode) return undefined;
     
     // Check for duplicate uncompleted task on the same date
     const existingTask = tasks.find(x => 
@@ -777,14 +865,14 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const id = Math.random().toString(36).substr(2, 9);
-    const docRef = doc(db, `users/${user.uid}/tasks`, id);
     const data: any = {
+      id,
       title: t.title,
       date: t.date,
       priority: t.priority,
       completed: false,
       subtasks: t.subtasks || [],
-      ownerId: user.uid
+      ownerId: user?.uid || 'guest'
     };
     if (t.duration) data.duration = t.duration;
     if (t.type) data.type = t.type;
@@ -813,7 +901,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     
     const cleanedData = deepClean(data);
+
+    if (!user) {
+      setTasks(prev => [cleanedData as Task, ...prev]);
+      return id;
+    }
     
+    const docRef = doc(db, `users/${user.uid}/tasks`, id);
     try { await setDoc(docRef, cleanedData); } catch(e) { handleFirestoreError(e, OperationType.CREATE, docRef.path); }
     return id;
   };
@@ -905,40 +999,49 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addHabit = async (title: string, frequency: string = 'daily') => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const existingHabit = habits.find(x => x.title.toLowerCase().trim() === title.toLowerCase().trim());
     if (existingHabit) return;
     const id = Math.random().toString(36).substr(2, 9);
+    const habitObj: Habit = {
+      id,
+      title,
+      frequency,
+      streak: 0,
+      completedHistory: {},
+      createdAt: toLocalDateStr()
+    };
+    if (!user) {
+      setHabits(prev => [habitObj, ...prev]);
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/habits`, id);
     try { 
       await setDoc(docRef, { 
-        title, 
-        frequency, 
-        streak: 0, 
-        completedHistory: {}, 
-        ownerId: user.uid,
-        createdAt: toLocalDateStr()
+        ...habitObj,
+        ownerId: user.uid
       }); 
     } catch(e) { handleFirestoreError(e, OperationType.CREATE, docRef.path); }
   };
 
   const updateHabit = async (habitId: string, updates: any) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
+    if (!user) {
+      setHabits(prev => prev.map(h => h.id === habitId ? { ...h, ...updates } : h));
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/habits`, habitId);
     try { await updateDoc(docRef, updates); } catch(e) { handleFirestoreError(e, OperationType.UPDATE, docRef.path); }
   };
 
   const toggleGoal = async (id: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const g = goals.find(x => x.id === id);
     if (!g) return;
     const isNowCompleted = !g.completed;
-    const docRef = doc(db, `users/${user.uid}/goals`, id);
-    try { 
-      await updateDoc(docRef, { completed: isNowCompleted, progress: isNowCompleted ? 100 : 0 }); 
+    const rewardGoal = () => {
       if (isNowCompleted) {
         const isYearlyOrigin = g.type === 'yearly' || g.isYearlyOrigin;
-
         if (isYearlyOrigin) {
           addTimeBankBalance(30, `Completed Goal: ${g.title}`);
         } else {
@@ -947,7 +1050,6 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           else if (g.priority === 'C') addTimeBankBalance(5, `Completed Priority C Goal: ${g.title}`);
           else addTimeBankBalance(2, `Completed Goal: ${g.title}`);
         }
-
         confetti({
           particleCount: 150,
           spread: 70,
@@ -955,17 +1057,25 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           colors: ['#3b82f6', '#ffffff']
         });
       }
+    };
+    if (!user) {
+      setGoals(prev => prev.map(x => x.id === id ? { ...x, completed: isNowCompleted, progress: isNowCompleted ? 100 : 0 } : x));
+      rewardGoal();
+      return;
+    }
+    const docRef = doc(db, `users/${user.uid}/goals`, id);
+    try { 
+      await updateDoc(docRef, { completed: isNowCompleted, progress: isNowCompleted ? 100 : 0 }); 
+      rewardGoal();
     } catch(e) { handleFirestoreError(e, OperationType.UPDATE, docRef.path); }
   };
 
   const toggleTask = async (id: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const t = tasks.find(x => x.id === id);
     if (!t) return;
     const isNowCompleted = !t.completed;
-    const docRef = doc(db, `users/${user.uid}/tasks`, id);
-    try {
-      await updateDoc(docRef, { completed: isNowCompleted });
+    const rewardTask = () => {
       if (isNowCompleted) {
         if (t.isYearlyOrigin) {
           addTimeBankBalance(30, `Completed Yearly Goal Task: ${t.title}`);
@@ -975,7 +1085,6 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           else if (t.priority === 'C') addTimeBankBalance(5, `Completed Priority C task: ${t.title}`);
           else addTimeBankBalance(2, `Completed task: ${t.title}`);
         }
-
         confetti({
           particleCount: 100,
           spread: 50,
@@ -989,15 +1098,24 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           toggleHabit(t.linkedHabitId, t.date);
         }
       }
+    };
+    if (!user) {
+      setTasks(prev => prev.map(x => x.id === id ? { ...x, completed: isNowCompleted } : x));
+      rewardTask();
+      return;
+    }
+    const docRef = doc(db, `users/${user.uid}/tasks`, id);
+    try {
+      await updateDoc(docRef, { completed: isNowCompleted });
+      rewardTask();
     } catch(e) { handleFirestoreError(e, OperationType.UPDATE, docRef.path); }
   };
 
   const toggleHabit = async (id: string, date: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const h = habits.find(x => x.id === id);
     if (!h) return;
     const isNowCompleted = !h.completedHistory[date];
-    const docRef = doc(db, `users/${user.uid}/habits`, id);
 
     const nowLocalDate = new Date(new Date().getTime() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
     const getSunday = (dStr: string) => {
@@ -1007,50 +1125,77 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const isCurrentWeek = getSunday(date) === getSunday(nowLocalDate);
 
-    try { 
-        await updateDoc(docRef, { completedHistory: { ...h.completedHistory, [date]: isNowCompleted } }); 
-        
-        if (isCurrentWeek) {
-            if (isNowCompleted) {
-                addTimeBankBalance(5, `Completed Habit: ${h.title}`);
-                const allHabitsCompleted = habits.every(habit => {
-                  if (habit.id === id) return true;
-                  return habit.completedHistory[date];
-                });
-                if (allHabitsCompleted && habits.length > 0) {
-                   addTimeBankBalance(20, `Daily Habits Bonus`);
-                }
-            } else {
-                addTimeBankBalance(-5, `Undo Habit: ${h.title}`);
-            }
+    const rewardHabit = () => {
+      if (isCurrentWeek) {
+        if (isNowCompleted) {
+          addTimeBankBalance(5, `Completed Habit: ${h.title}`);
+          const allHabitsCompleted = habits.every(habit => {
+            if (habit.id === id) return true;
+            return habit.completedHistory[date];
+          });
+          if (allHabitsCompleted && habits.length > 0) {
+            addTimeBankBalance(20, `Daily Habits Bonus`);
+          }
+        } else {
+          addTimeBankBalance(-5, `Undo Habit: ${h.title}`);
         }
+      }
+    };
+
+    if (!user) {
+      setHabits(prev => prev.map(x => x.id === id ? { ...x, completedHistory: { ...x.completedHistory, [date]: isNowCompleted } } : x));
+      rewardHabit();
+      return;
+    }
+
+    const docRef = doc(db, `users/${user.uid}/habits`, id);
+    try { 
+      await updateDoc(docRef, { completedHistory: { ...h.completedHistory, [date]: isNowCompleted } }); 
+      rewardHabit();
     } catch(e) { handleFirestoreError(e, OperationType.UPDATE, docRef.path); }
   };
 
   const deleteGoal = async (id: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
+    if (!user) {
+      setGoals(prev => prev.filter(g => g.id !== id));
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/goals`, id);
     try { await deleteDoc(docRef); } catch(e) { handleFirestoreError(e, OperationType.DELETE, docRef.path); }
   };
 
   const deleteTask = async (id: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
+    if (!user) {
+      setTasks(prev => prev.filter(t => t.id !== id));
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/tasks`, id);
     try { await deleteDoc(docRef); } catch(e) { handleFirestoreError(e, OperationType.DELETE, docRef.path); }
   };
   
   const postponeTask = async (id: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const t = tasks.find(x => x.id === id);
     if (!t) return;
     const d = new Date(t.date);
     d.setDate(d.getDate() + 1);
+    const nextDate = toLocalDateStr(d);
+    if (!user) {
+      setTasks(prev => prev.map(x => x.id === id ? { ...x, date: nextDate } : x));
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/tasks`, id);
-    try { await updateDoc(docRef, { date: toLocalDateStr(d) }); } catch(e) { handleFirestoreError(e, OperationType.UPDATE, docRef.path); }
+    try { await updateDoc(docRef, { date: nextDate }); } catch(e) { handleFirestoreError(e, OperationType.UPDATE, docRef.path); }
   };
 
   const deleteHabit = async (id: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
+    if (!user) {
+      setHabits(prev => prev.filter(h => h.id !== id));
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/habits`, id);
     try { await deleteDoc(docRef); } catch(e) { handleFirestoreError(e, OperationType.DELETE, docRef.path); }
   };
@@ -1080,9 +1225,14 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addReflection = async (text: string) => {
-    if (!user) return;
+    if (!user && !isGuestMode) return;
     const id = Math.random().toString(36).substr(2, 9);
     const date = new Date().toISOString();
+    if (!user) {
+      setReflections(prev => [{ id, text, date }, ...prev]);
+      addTimeBankBalance(10, `Daily Reflection`);
+      return;
+    }
     const docRef = doc(db, `users/${user.uid}/reflections`, id);
     try {
       await setDoc(docRef, { text, date, ownerId: user.uid });
@@ -1152,7 +1302,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <HubContext.Provider value={{ 
-      user, signIn, signOut: signOutUser,
+      user, isGuestMode, enterGuestMode, exitGuestMode, signIn, signOut: signOutUser,
       goals, tasks, habits, selectedMood, setSelectedMood, reflections, addReflection,
       focusTaskId, setFocusTaskId, focusSessions, addFocusSession, smartPrioritizeTasks,
       automations, addAutomation, updateAutomation, deleteAutomation,
