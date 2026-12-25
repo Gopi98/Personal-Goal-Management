@@ -5155,8 +5155,12 @@ const AppContent = ({
   const {
     user,
     isGuestMode,
+    authError,
+    clearAuthError,
     enterGuestMode,
     signIn,
+    signInWithEmail,
+    importBackupData,
     signOut,
     focusTaskId,
     setFocusTaskId,
@@ -5170,6 +5174,31 @@ const AppContent = ({
     focusSessions,
   } = useHub();
   const themeClasses = getMoodTheme(selectedMood);
+
+  const [showEmailAuth, setShowEmailAuth] = useState(false);
+  const [isCreateAccount, setIsCreateAccount] = useState(false);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const isNativeAndroidApp =
+    typeof window !== 'undefined' &&
+    Boolean((window as any).Capacitor?.isNativePlatform?.() && (window as any).Capacitor?.getPlatform?.() === 'android');
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const summary = await importBackupData(parsed);
+      setBackupNotice(summary);
+      clearAuthError();
+    } catch (err: any) {
+      setBackupNotice(`Import failed: ${err?.message || 'Invalid JSON file'}`);
+    }
+  };
 
   const [isHeaderHidden, setIsHeaderHidden] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -5330,37 +5359,162 @@ const AppContent = ({
   if (!user && !isGuestMode) {
     return (
       <div
-        className={`min-h-screen ${getMoodTheme(selectedMood)} flex items-center justify-center p-6 selection:bg-blue-500/30 selection:text-white relative overflow-hidden`}
+        className={`min-h-screen ${getMoodTheme(selectedMood)} flex items-center justify-center px-6 py-10 pt-[max(2.5rem,env(safe-area-inset-top))] pb-[max(2.5rem,env(safe-area-inset-bottom))] selection:bg-blue-500/30 selection:text-white relative overflow-y-auto`}
       >
         <div className="mesh-bg" />
         <div className="noise" />
-        <div className="relative z-10 glass-card p-8 sm:p-10 max-w-md w-full text-center space-y-6 rounded-[40px] border border-white/10 bg-white/[0.02]">
-          <div className="w-20 h-20 bg-blue-600 rounded-3xl mx-auto flex items-center justify-center shadow-[0_0_50px_rgba(37,99,235,0.4)]">
-            <Zap className="w-10 h-10 text-white" />
+        <div className="relative z-10 glass-card p-7 sm:p-10 max-w-md w-full text-center space-y-5 rounded-[36px] border border-white/10 bg-white/[0.02]">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 bg-blue-600 rounded-3xl mx-auto flex items-center justify-center shadow-[0_0_50px_rgba(37,99,235,0.4)]">
+            <Zap className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
           </div>
           <div>
-            <h1 className="text-3xl font-black text-white tracking-widest uppercase mb-2">
+            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-widest uppercase mb-2">
               Trojan<br/>Task Scheduler
             </h1>
             <p className="text-slate-300 font-medium text-sm">
               Synchronize your life and achieve deep focus.
             </p>
           </div>
+
+          {authError && (
+            <div className="text-left rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Info className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{authError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={clearAuthError}
+                className="text-amber-300/80 hover:text-white font-bold uppercase text-[10px] shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {backupNotice && (
+            <div className="text-left rounded-2xl border border-cyan-500/40 bg-cyan-500/10 p-3.5 text-xs text-cyan-200">
+              {backupNotice}
+            </div>
+          )}
+
+          <input
+            id="signin-backup-import"
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={handleBackupFileSelected}
+          />
+
           <div className="space-y-3">
+            {isNativeAndroidApp ? (
+              <button
+                onClick={enterGuestMode}
+                className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
+              >
+                Continue Locally on Device
+              </button>
+            ) : (
+              <button
+                onClick={signIn}
+                className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
+              >
+                Sign In with Google
+              </button>
+            )}
+
             <button
-              onClick={signIn}
-              className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
+              type="button"
+              onClick={() => {
+                clearAuthError();
+                setShowEmailAuth((prev) => !prev);
+              }}
+              className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-white font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
             >
-              Sign In with Google
+              {showEmailAuth ? 'Hide Email / Password' : 'Sign In with Email / Password'}
             </button>
+
+            {showEmailAuth && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setIsAuthSubmitting(true);
+                  await signInWithEmail(authEmail, authPassword, isCreateAccount);
+                  setIsAuthSubmitting(false);
+                }}
+                className="space-y-2.5 p-4 rounded-2xl bg-black/40 border border-white/10 text-left"
+              >
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>{isCreateAccount ? 'Create Email Account' : 'Email Sign-In'}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAuthError();
+                      setIsCreateAccount((prev) => !prev);
+                    }}
+                    className="text-cyan-400 hover:text-cyan-300"
+                  >
+                    {isCreateAccount ? 'Have an account? Sign In' : 'New here? Create Account'}
+                  </button>
+                </div>
+                <input
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="Email address"
+                  autoComplete="email"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+                <input
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="Password (min 6 chars)"
+                  autoComplete={isCreateAccount ? 'new-password' : 'current-password'}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  disabled={isAuthSubmitting}
+                  className="w-full py-2.5 rounded-xl bg-cyan-500 text-black font-bold text-xs uppercase tracking-wider hover:bg-cyan-400 disabled:opacity-50 transition-colors"
+                >
+                  {isAuthSubmitting
+                    ? 'Connecting...'
+                    : isCreateAccount
+                      ? 'Create Account & Sync'
+                      : 'Sign In & Sync'}
+                </button>
+              </form>
+            )}
+
+            {!isNativeAndroidApp ? (
+              <button
+                onClick={enterGuestMode}
+                className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-cyan-300 font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
+              >
+                Continue Locally on Device
+              </button>
+            ) : (
+              <button
+                onClick={signIn}
+                className="w-full py-3 bg-white/[0.03] border border-white/10 text-slate-300 font-semibold tracking-wider uppercase text-[11px] rounded-2xl hover:bg-white/[0.07] transition-colors"
+              >
+                Google Sign-In (Web Browser Only)
+              </button>
+            )}
+
             <button
-              onClick={enterGuestMode}
-              className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-cyan-300 font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
+              type="button"
+              onClick={() => document.getElementById('signin-backup-import')?.click()}
+              className="w-full py-3 bg-white/[0.03] border border-white/10 text-slate-300 font-semibold tracking-wider uppercase text-[11px] rounded-2xl hover:bg-white/[0.07] transition-colors"
             >
-              Continue Locally on Device
+              Restore Web Backup (.json)
             </button>
+
             <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
-              Local Device Mode saves Goals, Vault Time &amp; App Shield rules offline on your Android phone without cloud sign-in.
+              {isNativeAndroidApp
+                ? 'On Android APK, Google OAuth inside WebView is restricted by Google. Start locally right away or restore an exported .json backup from the web app.'
+                : 'Local Device Mode saves Goals, Vault Time & App Shield rules offline on your Android phone without cloud sign-in.'}
             </p>
           </div>
         </div>
@@ -5382,7 +5536,7 @@ const AppContent = ({
       <div className="noise" />
 
       {/* Navigation Layer */}
-      <nav className="fixed top-0 left-0 right-0 z-[60] px-6 lg:px-12 py-6 flex items-center justify-between pointer-events-none">
+      <nav className="fixed top-0 left-0 right-0 z-[60] px-6 lg:px-12 pt-[max(1.5rem,env(safe-area-inset-top))] pb-6 flex items-center justify-between pointer-events-none">
         <div className="flex items-center space-x-6 pointer-events-auto">
           <Tooltip text="Toggle Menu">
             <button
@@ -5572,6 +5726,16 @@ const AppContent = ({
                       <button
                         onClick={() => {
                           setIsSettingsOpen(false);
+                          document.getElementById('app-backup-import')?.click();
+                        }}
+                        className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all hover:bg-white/10 text-cyan-300 group mb-1"
+                      >
+                        <Download className="w-4 h-4 rotate-180" />
+                        <span className="text-[11px] font-bold uppercase tracking-widest">Import Data</span>
+                      </button>
+                      <button
+                        onClick={async () => {
+                          setIsSettingsOpen(false);
                           const allData = {
                              goals,
                              tasks,
@@ -5583,11 +5747,32 @@ const AppContent = ({
                              timeBankHistory: JSON.parse(localStorage.getItem('timeBankHistory') || '[]'),
                              exportDate: new Date().toISOString()
                           };
-                          const blob = new Blob([JSON.stringify(allData, null, 2)], { type: "application/json" });
+                          const jsonText = JSON.stringify(allData, null, 2);
+                          const filename = `trojan_data_export_${new Date().toISOString().split('T')[0]}.json`;
+                          if (isNativeAndroidApp) {
+                            let shared = false;
+                            try {
+                              if (typeof navigator !== 'undefined' && navigator.share) {
+                                const file = new File([jsonText], filename, { type: 'application/json' });
+                                await navigator.share({ title: 'Drive OS Backup', files: [file] });
+                                shared = true;
+                              }
+                            } catch {}
+                            if (!shared) {
+                              try {
+                                await navigator.clipboard?.writeText(jsonText);
+                                setBackupNotice('Backup JSON copied to clipboard.');
+                              } catch {
+                                setBackupNotice('Export prepared.');
+                              }
+                            }
+                            return;
+                          }
+                          const blob = new Blob([jsonText], { type: "application/json" });
                           const url = URL.createObjectURL(blob);
                           const a = document.createElement("a");
                           a.href = url;
-                          a.download = `trojan_data_export_${new Date().toISOString().split('T')[0]}.json`;
+                          a.download = filename;
                           document.body.appendChild(a);
                           a.click();
                           document.body.removeChild(a);
@@ -5724,6 +5909,27 @@ const AppContent = ({
       )}
 
       {isZenMode && <ZenTimer onExit={() => setIsZenMode(false)} />}
+
+      <input
+        id="app-backup-import"
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={handleBackupFileSelected}
+      />
+
+      {backupNotice && (
+        <div className="fixed top-[max(1rem,env(safe-area-inset-top))] right-4 z-[95] max-w-xs rounded-2xl border border-cyan-500/40 bg-slate-950/95 px-4 py-3 text-xs text-cyan-200 shadow-2xl flex items-center justify-between gap-3">
+          <span>{backupNotice}</span>
+          <button
+            type="button"
+            onClick={() => setBackupNotice(null)}
+            className="text-cyan-400 hover:text-white font-bold uppercase text-[10px]"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       <GatekeeperModal
         isOpen={!!gatekeeperTarget}

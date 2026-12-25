@@ -153,9 +153,33 @@ public class AppBlockerPlugin extends Plugin {
 
     @PluginMethod
     public void openUsageStatsSettings(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            Intent directIntent = new Intent(
+                Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                Uri.parse("package:" + ctx.getPackageName())
+            );
+            directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(directIntent);
+            call.resolve();
+            return;
+        } catch (Exception ignored) {}
+
         Intent intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getContext().startActivity(intent);
+        ctx.startActivity(intent);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openAppInfoSettings(PluginCall call) {
+        Context ctx = getContext();
+        Intent intent = new Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:" + ctx.getPackageName())
+        );
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
         call.resolve();
     }
 
