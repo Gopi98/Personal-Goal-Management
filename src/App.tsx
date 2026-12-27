@@ -6,6 +6,7 @@ import { TimeBankView } from "./components/TimeBankView";
 import { InfoView } from "./components/InfoView";
 import { AppShieldView } from "./components/AppShieldView";
 import { GatekeeperModal } from "./components/GatekeeperModal";
+import { MobileAuthBridge } from "./components/MobileAuthBridge";
 import {
   Home,
   Target,
@@ -5367,6 +5368,15 @@ const AppContent = ({
       setIsHeaderHidden(false);
     }
   });
+
+  const isMobileAuthBridge =
+    !isNativeAndroidApp &&
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mobileAuth") === "1";
+
+  if (isMobileAuthBridge) {
+    return <MobileAuthBridge />;
+  }
 
   if (!user && !isGuestMode) {
     return (

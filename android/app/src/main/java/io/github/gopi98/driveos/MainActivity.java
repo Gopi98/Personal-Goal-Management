@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         getWindow().setStatusBarColor(Color.parseColor("#050505"));
         getWindow().setNavigationBarColor(Color.parseColor("#050505"));
         handleShieldIntent(getIntent());
+        handleAuthIntent(getIntent());
     }
 
     @Override
@@ -22,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShieldIntent(intent);
+        handleAuthIntent(intent);
     }
 
     private void handleShieldIntent(Intent intent) {
@@ -33,6 +35,16 @@ public class MainActivity extends BridgeActivity {
             if (pkg != null && !pkg.isEmpty()) {
                 BlockerStore.setPendingGatekeeper(this, pkg, appName);
                 AppBlockerPlugin.notifyGatekeeperRequested(pkg, appName);
+            }
+        }
+    }
+
+    private void handleAuthIntent(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            boolean handled = GoogleAuthPlugin.handleDeepLinkUri(this, intent.getData());
+            if (handled) {
+                intent.setData(null);
             }
         }
     }
