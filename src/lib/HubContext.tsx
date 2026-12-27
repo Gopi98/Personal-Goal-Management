@@ -3,9 +3,10 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Goal, Task, Habit, Subtask, Reflection, FocusSession, Automation } from './types';
 import { db, auth } from './firebase';
 import { collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
-import { onAuthStateChanged, User, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
+import { onAuthStateChanged, User, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
 import { getReflectionInsight, smartTaskPrioritization } from './gemini';
 import { isAndroidNative } from './appBlocker';
+import { nativeGoogleSignIn, nativeGoogleSignOut, setStoredGoogleWebClientId } from './nativeGoogleAuth';
 import confetti from 'canvas-confetti';
 
 enum OperationType {
@@ -187,11 +188,12 @@ interface HubContextType {
   user: User | null;
   isGuestMode: boolean;
   authError: string | null;
+  needsGoogleWebClientId: boolean;
   clearAuthError: () => void;
   enterGuestMode: () => void;
   exitGuestMode: () => void;
   signIn: () => Promise<void>;
-  signInWithEmail: (email: string, password: string, createAccount?: boolean) => Promise<void>;
+  saveGoogleWebClientIdAndSignIn: (webClientId: string) => Promise<void>;
   importBackupData: (raw: any) => Promise<string>;
   signOut: () => Promise<void>;
   
@@ -259,18 +261,14 @@ const readGuestList = <T,>(key: string): T[] => {
 export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const clearAuthError = () => setAuthError(null);
+  const [needsGoogleWebClientId, setNeedsGoogleWebClientId] = useState(false);
+  const clearAuthError = () => {
+    setAuthError(null);
+    setNeedsGoogleWebClientId(false);
+  };
   const [isGuestMode, setIsGuestMode] = useState<boolean>(() => {
     try {
-      const storedGuest = localStorage.getItem('drive_guest_mode');
-      if (storedGuest !== null) {
-        return storedGuest === 'true';
-      }
-      if (isAndroidNative() && localStorage.getItem('drive_explicit_signout') !== 'true') {
-        localStorage.setItem('drive_guest_mode', 'true');
-        return true;
-      }
-      return false;
+      return localStorage.getItem('drive_guest_mode') === 'true';
     } catch {
       return false;
     }
@@ -341,12 +339,46 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsGuestMode(false);
   };
 
+  const signInWithNativeGoogle = async (explicitWebClientId?: string) => {
+    setAuthError(null);
+    setNeedsGoogleWebClientId(false);
+    try {
+      const idToken = await nativeGoogleSignIn(explicitWebClientId);
+      const cred = GoogleAuthProvider.credential(idToken);
+      await signInWithCredential(auth, cred);
+      try {
+        localStorage.removeItem('drive_explicit_signout');
+        localStorage.setItem('drive_guest_mode', 'false');
+      } catch {}
+      setIsGuestMode(false);
+    } catch (error: any) {
+      const msg = error?.message || String(error || '');
+      if (msg.includes('MISSING_WEB_CLIENT_ID')) {
+        setNeedsGoogleWebClientId(true);
+        setAuthError(
+          'One-time Firebase setup needed: paste your Google Web Client ID below (no rebuild required), or use Local Login.'
+        );
+        return;
+      }
+      if (msg.includes('SIGN_IN_CANCELLED')) {
+        return;
+      }
+      if (msg.includes('NO_CREDENTIAL')) {
+        setNeedsGoogleWebClientId(true);
+        setAuthError(
+          'No Google credential returned. Make sure a Google account is signed into your phone AND Android app io.github.gopi98.driveos with SHA-1 7B:EB:C7:66:2A:0B:10:27:FA:EE:8D:FE:FD:E9:A7:F4:6E:6A:A6:B9 is added in Firebase Console.'
+        );
+        return;
+      }
+      console.error('Native Google sign-in error:', error);
+      setAuthError(`Google Sign-In failed (${msg}). Try again or use Local Login (Offline Mode).`);
+    }
+  };
+
   const signIn = async () => {
     setAuthError(null);
     if (isAndroidNative()) {
-      setAuthError(
-        'Google Sign-In is blocked by Google inside Android WebViews (403 disallowed_useragent). Use Email/Password below, Import a Backup JSON from the web app, or tap "Continue Locally on Device".'
-      );
+      await signInWithNativeGoogle();
       return;
     }
     const provider = new GoogleAuthProvider();
@@ -370,56 +402,26 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (redirErr: any) {
           console.error('Redirect sign-in error:', redirErr);
           setAuthError(
-            `Google Sign-In could not open (${redirErr?.message || 'redirect failed'}). Use Email/Password or "Continue Locally on Device".`
+            `Google Sign-In could not open (${redirErr?.message || 'redirect failed'}). You can use Local Login (Offline Mode) instead.`
           );
           return;
         }
       }
       console.error("Sign-in error:", error);
       setAuthError(
-        `Google Sign-In unavailable (${error?.message || code || 'unknown error'}). Use Email/Password or "Continue Locally on Device" instead.`
+        `Google Sign-In unavailable (${error?.message || code || 'unknown error'}). Use Local Login (Offline Mode) instead.`
       );
     }
   };
 
-  const signInWithEmail = async (email: string, password: string, createAccount = false) => {
-    setAuthError(null);
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !password) {
-      setAuthError('Please enter both your email and password.');
+  const saveGoogleWebClientIdAndSignIn = async (webClientId: string) => {
+    const trimmed = webClientId.trim();
+    if (!trimmed) {
+      setAuthError('Please paste your Firebase Google Web Client ID.');
       return;
     }
-    try {
-      if (createAccount) {
-        await createUserWithEmailAndPassword(auth, trimmedEmail, password);
-      } else {
-        await signInWithEmailAndPassword(auth, trimmedEmail, password);
-      }
-      try {
-        localStorage.removeItem('drive_explicit_signout');
-        localStorage.setItem('drive_guest_mode', 'false');
-      } catch {}
-      setIsGuestMode(false);
-    } catch (error: any) {
-      const code = error?.code || '';
-      if (code === 'auth/operation-not-allowed') {
-        setAuthError(
-          'Email/Password sign-in is not enabled in Firebase Authentication yet. Tap "Continue Locally on Device" or import your web backup JSON.'
-        );
-      } else if (
-        code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password' ||
-        code === 'auth/user-not-found'
-      ) {
-        setAuthError('Invalid email or password. Switch to "Create Account" if you have not registered with Email/Password yet.');
-      } else if (code === 'auth/email-already-in-use') {
-        setAuthError('This email already has an account. Switch to "Sign In" instead.');
-      } else if (code === 'auth/weak-password') {
-        setAuthError('Password must be at least 6 characters.');
-      } else {
-        setAuthError(error?.message || 'Email sign-in failed.');
-      }
-    }
+    setStoredGoogleWebClientId(trimmed);
+    await signInWithNativeGoogle(trimmed);
   };
 
   const importBackupData = async (raw: any): Promise<string> => {
@@ -514,6 +516,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const signOutUser = async () => {
     setAuthError(null);
+    setNeedsGoogleWebClientId(false);
     if (isGuestMode && !user) {
       exitGuestMode();
       return;
@@ -521,6 +524,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       localStorage.setItem('drive_explicit_signout', 'true');
     } catch {}
+    await nativeGoogleSignOut();
     await auth.signOut();
   };
 
@@ -1475,7 +1479,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <HubContext.Provider value={{ 
-      user, isGuestMode, authError, clearAuthError, enterGuestMode, exitGuestMode, signIn, signInWithEmail, importBackupData, signOut: signOutUser,
+      user, isGuestMode, authError, needsGoogleWebClientId, clearAuthError, enterGuestMode, exitGuestMode, signIn, saveGoogleWebClientIdAndSignIn, importBackupData, signOut: signOutUser,
       goals, tasks, habits, selectedMood, setSelectedMood, reflections, addReflection,
       focusTaskId, setFocusTaskId, focusSessions, addFocusSession, smartPrioritizeTasks,
       automations, addAutomation, updateAutomation, deleteAutomation,

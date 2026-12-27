@@ -5156,10 +5156,11 @@ const AppContent = ({
     user,
     isGuestMode,
     authError,
+    needsGoogleWebClientId,
     clearAuthError,
     enterGuestMode,
     signIn,
-    signInWithEmail,
+    saveGoogleWebClientIdAndSignIn,
     importBackupData,
     signOut,
     focusTaskId,
@@ -5175,10 +5176,7 @@ const AppContent = ({
   } = useHub();
   const themeClasses = getMoodTheme(selectedMood);
 
-  const [showEmailAuth, setShowEmailAuth] = useState(false);
-  const [isCreateAccount, setIsCreateAccount] = useState(false);
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
+  const [googleClientIdInput, setGoogleClientIdInput] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const isNativeAndroidApp =
@@ -5407,114 +5405,68 @@ const AppContent = ({
           />
 
           <div className="space-y-3">
-            {isNativeAndroidApp ? (
-              <button
-                onClick={enterGuestMode}
-                className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
-              >
-                Continue Locally on Device
-              </button>
-            ) : (
-              <button
-                onClick={signIn}
-                className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 transition-colors"
-              >
-                Sign In with Google
-              </button>
-            )}
-
             <button
-              type="button"
-              onClick={() => {
-                clearAuthError();
-                setShowEmailAuth((prev) => !prev);
+              onClick={async () => {
+                setIsAuthSubmitting(true);
+                await signIn();
+                setIsAuthSubmitting(false);
               }}
-              className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-white font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
+              disabled={isAuthSubmitting}
+              className="w-full py-4 bg-white text-black font-bold tracking-widest uppercase rounded-2xl hover:bg-slate-200 disabled:opacity-60 transition-colors"
             >
-              {showEmailAuth ? 'Hide Email / Password' : 'Sign In with Email / Password'}
+              {isAuthSubmitting ? 'Connecting to Google...' : 'Sign In with Google'}
             </button>
 
-            {showEmailAuth && (
+            <button
+              onClick={enterGuestMode}
+              className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-cyan-300 font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
+            >
+              Local Login (Offline Mode)
+            </button>
+
+            {isNativeAndroidApp && needsGoogleWebClientId && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
                   setIsAuthSubmitting(true);
-                  await signInWithEmail(authEmail, authPassword, isCreateAccount);
+                  await saveGoogleWebClientIdAndSignIn(googleClientIdInput);
                   setIsAuthSubmitting(false);
                 }}
-                className="space-y-2.5 p-4 rounded-2xl bg-black/40 border border-white/10 text-left"
+                className="space-y-2.5 p-4 rounded-2xl bg-black/50 border border-cyan-500/30 text-left"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  <span>{isCreateAccount ? 'Create Email Account' : 'Email Sign-In'}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearAuthError();
-                      setIsCreateAccount((prev) => !prev);
-                    }}
-                    className="text-cyan-400 hover:text-cyan-300"
-                  >
-                    {isCreateAccount ? 'Have an account? Sign In' : 'New here? Create Account'}
-                  </button>
-                </div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                  1-Time Firebase Google Setup
+                </p>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  In Firebase Console → Authentication → Sign-in method → Google → <strong>Web SDK configuration</strong>, copy the <strong>Web client ID</strong> and paste it here (and register Android app <code className="text-cyan-300">io.github.gopi98.driveos</code> with SHA-1 <code className="text-cyan-300">7B:EB:C7:66:2A:0B:10:27:FA:EE:8D:FE:FD:E9:A7:F4:6E:6A:A6:B9</code>):
+                </p>
                 <input
-                  type="email"
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="Email address"
-                  autoComplete="email"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
-                />
-                <input
-                  type="password"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder="Password (min 6 chars)"
-                  autoComplete={isCreateAccount ? 'new-password' : 'current-password'}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  type="text"
+                  value={googleClientIdInput}
+                  onChange={(e) => setGoogleClientIdInput(e.target.value)}
+                  placeholder="440823586103-xxxx.apps.googleusercontent.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
                 />
                 <button
                   type="submit"
-                  disabled={isAuthSubmitting}
+                  disabled={isAuthSubmitting || !googleClientIdInput.trim()}
                   className="w-full py-2.5 rounded-xl bg-cyan-500 text-black font-bold text-xs uppercase tracking-wider hover:bg-cyan-400 disabled:opacity-50 transition-colors"
                 >
-                  {isAuthSubmitting
-                    ? 'Connecting...'
-                    : isCreateAccount
-                      ? 'Create Account & Sync'
-                      : 'Sign In & Sync'}
+                  Save &amp; Sign In with Google
                 </button>
               </form>
-            )}
-
-            {!isNativeAndroidApp ? (
-              <button
-                onClick={enterGuestMode}
-                className="w-full py-3.5 bg-slate-900/90 border border-slate-700 text-cyan-300 font-bold tracking-wider uppercase text-xs rounded-2xl hover:bg-slate-800 transition-colors"
-              >
-                Continue Locally on Device
-              </button>
-            ) : (
-              <button
-                onClick={signIn}
-                className="w-full py-3 bg-white/[0.03] border border-white/10 text-slate-300 font-semibold tracking-wider uppercase text-[11px] rounded-2xl hover:bg-white/[0.07] transition-colors"
-              >
-                Google Sign-In (Web Browser Only)
-              </button>
             )}
 
             <button
               type="button"
               onClick={() => document.getElementById('signin-backup-import')?.click()}
-              className="w-full py-3 bg-white/[0.03] border border-white/10 text-slate-300 font-semibold tracking-wider uppercase text-[11px] rounded-2xl hover:bg-white/[0.07] transition-colors"
+              className="w-full py-2.5 text-slate-400 hover:text-slate-200 font-semibold tracking-wider uppercase text-[11px] transition-colors"
             >
               Restore Web Backup (.json)
             </button>
 
             <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
-              {isNativeAndroidApp
-                ? 'On Android APK, Google OAuth inside WebView is restricted by Google. Start locally right away or restore an exported .json backup from the web app.'
-                : 'Local Device Mode saves Goals, Vault Time & App Shield rules offline on your Android phone without cloud sign-in.'}
+              Sign in with Google to sync your tasks across web and phone, or use Local Login to store everything offline on this device.
             </p>
           </div>
         </div>

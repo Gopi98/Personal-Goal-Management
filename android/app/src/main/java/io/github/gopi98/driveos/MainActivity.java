@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppBlockerPlugin.class);
+        registerPlugin(GoogleAuthPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(Color.parseColor("#050505"));
         getWindow().setNavigationBarColor(Color.parseColor("#050505"));
