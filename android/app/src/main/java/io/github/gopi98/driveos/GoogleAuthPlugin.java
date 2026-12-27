@@ -1,0 +1,146 @@
+package io.github.gopi98.driveos;
+
+import android.app.Activity;
+import android.content.Context;
+import android.os.CancellationSignal;
+
+import androidx.annotation.NonNull;
+import androidx.credentials.ClearCredentialStateRequest;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.ClearCredentialException;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.NoCredentialException;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+
+@CapacitorPlugin(name = "NativeGoogleAuth")
+public class GoogleAuthPlugin extends Plugin {
+    private final Executor executor = Executors.newSingleThreadExecutor();
+
+    private String resolveWebClientId(PluginCall call) {
+        String passed = call.getString("webClientId", "");
+        if (passed != null && !passed.trim().isEmpty()) {
+            return passed.trim();
+        }
+        Context ctx = getContext();
+        int resId = ctx.getResources().getIdentifier("default_web_client_id", "string", ctx.getPackageName());
+        if (resId != 0) {
+            String fromRes = ctx.getString(resId);
+            if (fromRes != null && !fromRes.trim().isEmpty()) {
+                return fromRes.trim();
+            }
+        }
+        return "";
+    }
+
+    @PluginMethod
+    public void hasBuiltInWebClientId(PluginCall call) {
+        Context ctx = getContext();
+        int resId = ctx.getResources().getIdentifier("default_web_client_id", "string", ctx.getPackageName());
+        String fromRes = resId != 0 ? ctx.getString(resId) : "";
+        JSObject ret = new JSObject();
+        ret.put("configured", fromRes != null && !fromRes.trim().isEmpty());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void signIn(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable for Google Sign-In");
+            return;
+        }
+
+        String webClientId = resolveWebClientId(call);
+        if (webClientId.isEmpty()) {
+            call.reject("MISSING_WEB_CLIENT_ID");
+            return;
+        }
+
+        CredentialManager credentialManager = CredentialManager.create(activity);
+        GetSignInWithGoogleOption googleOption = new GetSignInWithGoogleOption.Builder(webClientId)
+            .build();
+
+        GetCredentialRequest request = new GetCredentialRequest.Builder()
+            .addCredentialOption(googleOption)
+            .build();
+
+        credentialManager.getCredentialAsync(
+            activity,
+            request,
+            new CancellationSignal(),
+            executor,
+            new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                @Override
+                public void onResult(GetCredentialResponse result) {
+                    Credential credential = result.getCredential();
+                    if (credential instanceof CustomCredential
+                        && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
+                        try {
+                            GoogleIdTokenCredential googleCred =
+                                GoogleIdTokenCredential.createFrom(credential.getData());
+                            JSObject ret = new JSObject();
+                            ret.put("idToken", googleCred.getIdToken());
+                            ret.put("email", googleCred.getId());
+                            ret.put("displayName", googleCred.getDisplayName() != null ? googleCred.getDisplayName() : "");
+                            activity.runOnUiThread(() -> call.resolve(ret));
+                        } catch (Exception e) {
+                            activity.runOnUiThread(() -> call.reject("INVALID_ID_TOKEN: " + e.getMessage()));
+                        }
+                    } else {
+                        activity.runOnUiThread(() -> call.reject("UNEXPECTED_CREDENTIAL_TYPE"));
+                    }
+                }
+
+                @Override
+                public void onError(@NonNull GetCredentialException e) {
+                    String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    if (e instanceof GetCredentialCancellationException) {
+                        activity.runOnUiThread(() -> call.reject("SIGN_IN_CANCELLED"));
+                    } else if (e instanceof NoCredentialException) {
+                        activity.runOnUiThread(() -> call.reject("NO_CREDENTIAL: " + msg));
+                    } else {
+                        activity.runOnUiThread(() -> call.reject("CREDENTIAL_ERROR: " + msg));
+                    }
+                }
+            }
+        );
+    }
+
+    @PluginMethod
+    public void signOut(PluginCall call) {
+        Context ctx = getContext();
+        CredentialManager credentialManager = CredentialManager.create(ctx);
+        credentialManager.clearCredentialStateAsync(
+            new ClearCredentialStateRequest(),
+            new CancellationSignal(),
+            executor,
+            new CredentialManagerCallback<Void, ClearCredentialException>() {
+                @Override
+                public void onResult(Void unused) {
+                    call.resolve();
+                }
+
+                @Override
+                public void onError(@NonNull ClearCredentialException e) {
+                    call.resolve();
+                }
+            }
+        );
+    }
+}
