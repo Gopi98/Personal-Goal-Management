@@ -1,12 +1,20 @@
 import { toLocalDateStr } from './dateUtils';
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { Goal, Task, Habit, Subtask, Reflection, FocusSession, Automation } from './types';
 import { db, auth } from './firebase';
 import { collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, query, where, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, User, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
 import { getReflectionInsight, smartTaskPrioritization } from './gemini';
 import { isAndroidNative } from './appBlocker';
-import { nativeGoogleSignIn, nativeGoogleSignOut, setStoredGoogleWebClientId } from './nativeGoogleAuth';
+import {
+  BrowserAuthPayload,
+  addBrowserAuthListener,
+  consumePendingBrowserAuth,
+  nativeGoogleSignIn,
+  nativeGoogleSignOut,
+  openBrowserGoogleSignIn,
+  setStoredGoogleWebClientId,
+} from './nativeGoogleAuth';
 import confetti from 'canvas-confetti';
 
 enum OperationType {
@@ -339,6 +347,91 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsGuestMode(false);
   };
 
+  const browserAuthInFlightRef = useRef(false);
+
+  const applyBrowserAuthPayload = async (payload?: BrowserAuthPayload | null) => {
+    if (!payload) return;
+    const idToken = payload.idToken?.trim() || '';
+    const accessToken = payload.accessToken?.trim() || '';
+    const err = payload.error?.trim() || '';
+    if (!idToken && !accessToken && !err) return;
+
+    if (err && !idToken && !accessToken) {
+      setAuthError(`Google Sign-In failed (${err}). Please try again or use Local Login.`);
+      return;
+    }
+
+    if (browserAuthInFlightRef.current) return;
+    browserAuthInFlightRef.current = true;
+    setAuthError(null);
+    setNeedsGoogleWebClientId(false);
+
+    try {
+      const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+      await signInWithCredential(auth, cred);
+      try {
+        localStorage.removeItem('drive_explicit_signout');
+        localStorage.setItem('drive_guest_mode', 'false');
+      } catch {}
+      setIsGuestMode(false);
+    } catch (error: any) {
+      const msg = error?.message || String(error || 'unknown error');
+      console.error('Browser Google auth handoff failed:', error);
+      setAuthError(`Could not complete Google Sign-In (${msg}). Please try again or use Local Login.`);
+    } finally {
+      browserAuthInFlightRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!isAndroidNative()) return;
+
+    let active = true;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+
+    const checkPendingAuth = async () => {
+      try {
+        const pending = await consumePendingBrowserAuth();
+        if (active && pending?.hasPending) {
+          await applyBrowserAuthPayload(pending);
+        }
+      } catch {}
+    };
+
+    checkPendingAuth();
+
+    addBrowserAuthListener(async (payload) => {
+      try {
+        await consumePendingBrowserAuth();
+      } catch {}
+      if (active) {
+        await applyBrowserAuthPayload(payload);
+      }
+    }).then((handle) => {
+      if (!active && handle) {
+        handle.remove().catch(() => {});
+      } else {
+        listenerHandle = handle;
+      }
+    }).catch(() => {});
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkPendingAuth();
+      }
+    };
+
+    window.addEventListener('focus', checkPendingAuth);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', checkPendingAuth);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      listenerHandle?.remove().catch(() => {});
+    };
+  }, []);
+
   const signInWithNativeGoogle = async (explicitWebClientId?: string) => {
     setAuthError(null);
     setNeedsGoogleWebClientId(false);
@@ -378,8 +471,14 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signIn = async () => {
     setAuthError(null);
     if (isAndroidNative()) {
-      await signInWithNativeGoogle();
-      return;
+      try {
+        await openBrowserGoogleSignIn();
+        return;
+      } catch (browserErr: any) {
+        console.warn('External browser launch failed, trying native Google Sign-In:', browserErr);
+        await signInWithNativeGoogle();
+        return;
+      }
     }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
