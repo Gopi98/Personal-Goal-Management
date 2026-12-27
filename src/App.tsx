@@ -5179,6 +5179,20 @@ const AppContent = ({
   const [googleClientIdInput, setGoogleClientIdInput] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [isGlossyTheme, setIsGlossyTheme] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('drive_ui_theme') === 'glossy';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('drive_ui_theme', isGlossyTheme ? 'glossy' : 'standard');
+      document.documentElement.classList.toggle('theme-glossy', isGlossyTheme);
+    } catch {}
+  }, [isGlossyTheme]);
   const isNativeAndroidApp =
     typeof window !== 'undefined' &&
     Boolean((window as any).Capacitor?.isNativePlatform?.() && (window as any).Capacitor?.getPlatform?.() === 'android');
@@ -5522,7 +5536,7 @@ const AppContent = ({
               animate={{ x: 0 }}
               exit={{ x: -320 }}
               transition={{ type: "spring", damping: 30, stiffness: 300 }}
-              className="fixed inset-y-0 left-0 w-[280px] sm:w-80 bg-[#050505] border-r border-white/5 z-[80] p-6 lg:p-8 flex flex-col shadow-2xl"
+              className="fixed inset-y-0 left-0 w-[280px] sm:w-80 bg-[#050505] glossy-surface border-r border-white/5 z-[80] p-6 lg:p-8 flex flex-col shadow-2xl"
             >
               <div className="mb-12">
                 <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center mb-6">
@@ -5673,8 +5687,26 @@ const AppContent = ({
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: 10 }}
-                      className="absolute bottom-full left-0 w-full mb-4 z-50 rounded-2xl border border-white/10 bg-[#0a0a0a] shadow-2xl p-2"
+                      className="absolute bottom-full left-0 w-full mb-4 z-50 rounded-2xl border border-white/10 bg-[#0a0a0a] glossy-surface shadow-2xl p-2"
                     >
+                      <button
+                        onClick={() => setIsGlossyTheme((prev) => !prev)}
+                        className="w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all hover:bg-white/10 text-slate-200 group mb-1 border border-white/5"
+                      >
+                        <span className="flex items-center space-x-3">
+                          <Zap className={`w-4 h-4 ${isGlossyTheme ? "text-cyan-400" : "text-slate-400"}`} />
+                          <span className="text-[11px] font-bold uppercase tracking-widest">Glossy Look</span>
+                        </span>
+                        <span
+                          className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                            isGlossyTheme
+                              ? "bg-cyan-500/20 text-cyan-300 border-cyan-400/40"
+                              : "bg-white/5 text-slate-400 border-white/10"
+                          }`}
+                        >
+                          {isGlossyTheme ? "ON" : "OFF"}
+                        </span>
+                      </button>
                       <button
                         onClick={() => {
                           setIsSettingsOpen(false);
@@ -5824,7 +5856,7 @@ const AppContent = ({
       {/* Mobile Bottom Navigation - Only visible on small screens */}
       {!isZenMode && (
         <nav className="md:hidden fixed bottom-6 left-6 right-6 z-[60] pb-[env(safe-area-inset-bottom)]">
-          <div className="bg-[#050505]/95 backdrop-blur-3xl border border-white/[0.08] rounded-[24px] p-2 flex items-center justify-between shadow-[0_20px_50px_rgba(0,0,0,0.5)] gap-1">
+          <div className="bg-[#050505]/95 glossy-surface backdrop-blur-3xl border border-white/[0.08] rounded-[24px] p-2 flex items-center justify-between shadow-[0_20px_50px_rgba(0,0,0,0.5)] gap-1">
             {[
               { id: "home", icon: Home, label: "Home" },
               { id: "vault", icon: Wallet, label: "Vault" },
