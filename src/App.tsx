@@ -7,6 +7,7 @@ import { InfoView } from "./components/InfoView";
 import { AppShieldView } from "./components/AppShieldView";
 import { GatekeeperModal } from "./components/GatekeeperModal";
 import { MobileAuthBridge } from "./components/MobileAuthBridge";
+import { WaterTrackerWidget } from "./components/WaterTrackerWidget";
 import {
   Home,
   Target,
@@ -1063,16 +1064,22 @@ const HomeView = ({ setActiveView }: { setActiveView: React.Dispatch<React.SetSt
         )}
       </div>
 
+      <WaterTrackerWidget />
+
       <YearlyProgress />
 
       {/* Hero Quote Banner */}
       <motion.div
-        initial={{ opacity: 0, y: 20 }}
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: "easeOut" }}
         className="relative overflow-hidden group rounded-[40px] shadow-[0_30px_60px_rgba(0,0,0,0.4)]"
       >
-        <div className="absolute inset-0 bg-gradient-to-br from-blue-600/[0.1] via-indigo-600/[0.05] to-purple-600/[0.1] backdrop-blur-3xl border border-white/[0.08]" />
-        <div className="absolute top-0 right-0 w-96 h-96 bg-blue-600/10 blur-[120px] rounded-full -mr-32 -mt-32 opacity-50" />
+        <div className="absolute inset-0 bg-gradient-to-br from-blue-600/[0.1] via-indigo-600/[0.05] to-purple-600/[0.1] backdrop-blur-md border border-white/[0.08]" />
+        <div
+          className="absolute top-0 right-0 w-96 h-96 rounded-full -mr-32 -mt-32 opacity-50 pointer-events-none"
+          style={{ background: "radial-gradient(circle, rgba(37,99,235,0.22) 0%, transparent 70%)" }}
+        />
         <div className="relative p-6 sm:p-16 md:p-20 flex flex-col items-center text-center space-y-8">
           <div className="flex flex-col items-center space-y-2 relative">
             <div className="flex items-center space-x-3 text-blue-500">
@@ -5836,37 +5843,34 @@ const AppContent = ({
             )}
           </AnimatePresence>
 
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeView}
-              initial={{ opacity: 0, y: 30 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -30 }}
-              transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-            >
-              {activeView === "home" && <HomeView setActiveView={setActiveView} />}
-              {activeView === "vault" && <TimeBankView setActiveView={setActiveView} />}
-              {activeView === "shield" && (
-                <AppShieldView
-                  onOpenGatekeeper={(pkg, appName) => setGatekeeperTarget({ packageName: pkg, appName })}
-                  setActiveView={setActiveView}
-                />
-              )}
-              {activeView === "goals" && <GoalsView />}
-              {activeView === "tasks" && <TasksView />}
-              {activeView === "automations" && <AutomationsView />}
-              {activeView === "habits" && <HabitsView />}
-              {activeView === "insights" && <InsightsView />}
-              {activeView === "info" && <InfoView />}
-            </motion.div>
-          </AnimatePresence>
+          <motion.div
+            key={activeView}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.15, ease: "easeOut" }}
+          >
+            {activeView === "home" && <HomeView setActiveView={setActiveView} />}
+            {activeView === "vault" && <TimeBankView setActiveView={setActiveView} />}
+            {activeView === "shield" && (
+              <AppShieldView
+                onOpenGatekeeper={(pkg, appName) => setGatekeeperTarget({ packageName: pkg, appName })}
+                setActiveView={setActiveView}
+              />
+            )}
+            {activeView === "goals" && <GoalsView />}
+            {activeView === "tasks" && <TasksView />}
+            {activeView === "automations" && <AutomationsView />}
+            {activeView === "habits" && <HabitsView />}
+            {activeView === "insights" && <InsightsView />}
+            {activeView === "info" && <InfoView />}
+          </motion.div>
         </div>
       </main>
 
       {/* Mobile Bottom Navigation - Only visible on small screens */}
       {!isZenMode && (
         <nav className="md:hidden fixed bottom-6 left-6 right-6 z-[60] pb-[env(safe-area-inset-bottom)]">
-          <div className="bg-[#050505]/95 glossy-surface backdrop-blur-3xl border border-white/[0.08] rounded-[24px] p-2 flex items-center justify-between shadow-[0_20px_50px_rgba(0,0,0,0.5)] gap-1">
+          <div className="bg-[#050505]/95 glossy-surface backdrop-blur-md border border-white/[0.08] rounded-[24px] p-2 flex items-center justify-between shadow-[0_20px_50px_rgba(0,0,0,0.5)] gap-1">
             {[
               { id: "home", icon: Home, label: "Home" },
               { id: "vault", icon: Wallet, label: "Vault" },
